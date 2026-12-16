@@ -9,6 +9,13 @@ PORTS_CLASS = "{4d36e978-e325-11ce-bfc1-08002be10318}"
 COM0COM_CLASS = "{df799e12-3c56-421b-b298-b6d3642bc878}"
 
 
+@pytest.fixture(autouse=True)
+def waits(monkeypatch):
+    seconds = []
+    monkeypatch.setattr(ports.time, "sleep", seconds.append)
+    return seconds
+
+
 class FakeSystem:
     def __init__(self, busy=(), pairs=None):
         self.existing = dict(pairs or {})
@@ -408,3 +415,23 @@ def test_com0com_in_a_custom_folder_is_found_through_its_registry_key(tmp_path, 
     )
 
     assert ports.WindowsSystem(registry=registry).installed()
+
+
+class SettlingSystem(FakeSystem):
+    """Devices report a problem for the first few reads, as a fresh install does."""
+
+    unsettled_reads = 3
+
+    def has_problem(self):
+        self.unsettled_reads -= 1
+        return self.unsettled_reads >= 0
+
+
+def test_install_waits_for_the_devices_to_settle(tmp_path, monkeypatch, waits):
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+    system = SettlingSystem()
+
+    pair = ports.install(system=system)
+
+    assert ports.load() == pair
+    assert waits == [1, 1, 1]

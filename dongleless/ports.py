@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -19,6 +20,8 @@ ENUM_KEY = r"SYSTEM\CurrentControlSet\Enum"
 SERIALCOMM_KEY = r"HARDWARE\DEVICEMAP\SERIALCOMM"
 RESTART_OK = (0, 3010)
 COMMAND_TIMEOUT_SECONDS = 120
+# Windows keeps configuring the devices after com0com's installer has returned.
+DRIVER_SETTLE_SECONDS = 60
 SETUPC_PORT = re.compile(r"^\s*CNC([AB])(\d+)\s+PortName=([^,\s]+)(.*)$", re.MULTILINE)
 
 
@@ -309,6 +312,10 @@ class WindowsSystem:
 
 
 def _require_working_driver(system) -> None:
+    for _ in range(DRIVER_SETTLE_SECONDS):
+        if not system.has_problem():
+            return
+        time.sleep(1)
     if system.has_problem():
         raise DriverBlockedError
 

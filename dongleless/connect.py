@@ -19,8 +19,41 @@ from urllib.parse import urlsplit
 State = Literal["ready", "waiting", "not_installed", "error"]
 
 # Read-only: null in a window without `hy.toy`.
-READ_TOY_STATE = 'typeof hy==="object"&&hy&&hy.toy?[hy.toy.dongleConnect===true,hy.toy.connectToyType]:null'
+READ_TOY_STATE = (
+    'typeof hy==="object"&&hy&&hy.toy?'
+    "[hy.toy.dongleConnect===true,hy.toy.connectToyType,!!hy.toy.donglelessSync]:null"
+)
 SWITCH_TO_BLUETOOTH = 'hy.toy.connectToyType="bluetooth";hy.toy.setConnectToyMethod("bluetooth")'
+# Two gaps in Connect's Bluetooth mode, filled in memory:
+# - a toy card's switch asks the dongle to connect, even in Bluetooth mode, so it
+#   is sent to the Bluetooth search Connect uses elsewhere;
+# - the cards were set up while Connect was still on the dongle and never hear
+#   about Bluetooth toys, so each change of a toy's state is copied to them.
+# Returns false until Connect's interface exists.
+REPAIR_BLUETOOTH = """(function(){
+var root=Array.from(document.querySelectorAll("*")).find(function(e){return e.__vue__&&e.__vue__.$store});
+if(!root)return false;
+var store=root.__vue__.$store;
+if(!hy.toy.donglelessConnectToy){
+var connectToy=hy.toy.connectToy;
+hy.toy.donglelessConnectToy=connectToy;
+hy.toy.connectToy=function(id){return hy.toy.connectToyType==="bluetooth"?hy.toy.searchToys(id):connectToy.apply(this,arguments)};
+}
+if(!hy.toy.donglelessSync){
+var seen={};
+hy.toy.donglelessSync=setInterval(function(){
+Object.keys(hy.toy.toys).forEach(function(id){
+var toy=hy.toy.toys[id],now=[toy.status,toy.select,toy.battery].join("|");
+if(seen[id]===now||!store.state.toys[id])return;
+seen[id]=now;
+var change={};
+change[id]={status:toy.status,select:toy.select,battery:toy.battery};
+store.dispatch("editOneToy",change);
+});
+},500);
+}
+return true;
+})()"""
 # How long a running Connect may stay unreachable before it counts as an error.
 STARTUP_SECONDS = 60.0
 # How long Connect must stay closed for its next appearance to count as a new launch.
@@ -277,11 +310,13 @@ class ConnectController:
                 continue
             self._restart_spent = False
             self._unreachable_since = None
-            dongle_connected, connect_type = toy
+            dongle_connected, connect_type, repaired = toy
             if dongle_connected is not True:
                 return "waiting"
             if connect_type != "bluetooth":
                 self._debugger.evaluate(port, page, SWITCH_TO_BLUETOOTH)
+            if not repaired:
+                self._debugger.evaluate(port, page, REPAIR_BLUETOOTH)
             return "ready"
         return self._unreachable()
 

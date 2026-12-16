@@ -1,6 +1,9 @@
 """PyInstaller entry point: behaves exactly like `python -m dongleless`."""
 
-import runpy
+import sys
+
+# A static import: PyInstaller cannot follow a module named only in a string.
+from dongleless.app import main
 
 if __name__ == "__main__":
-    runpy.run_module("dongleless", run_name="__main__", alter_sys=True)
+    sys.exit(main())

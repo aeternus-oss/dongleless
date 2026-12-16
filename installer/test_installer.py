@@ -102,3 +102,12 @@ def test_no_code_line_starts_with_a_bracket():
     # Inno Setup reads such a line as a section tag and stops compiling.
     code = SCRIPT.split("\n[Code]\n", 1)[1]
     assert not re.search(r"^\s*\[", code, re.MULTILINE)
+
+
+def test_the_frozen_entry_point_imports_the_program_statically():
+    launcher = (ROOT / "installer" / "launcher.py").read_text(encoding="utf-8")
+    assert "from dongleless.app import main" in launcher
+
+
+def test_workflow_starts_the_frozen_program():
+    assert "Start-Process dist/Dongleless/Dongleless.exe -ArgumentList setup" in WORKFLOW

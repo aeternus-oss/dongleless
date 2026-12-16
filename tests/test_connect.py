@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from dongleless.connect import (
+    REPAIR_BLUETOOTH,
     CdpDebugger,
     ConnectController,
     ConnectProcess,
@@ -50,6 +51,7 @@ class FakeDebugger:
         self.answering = answering
         self.page_names = list(pages)
         self.toy_page = toy_page
+        self.repaired = False
         self.ports = []
         self.evaluated = []
 
@@ -64,9 +66,12 @@ class FakeDebugger:
         if expression == SWITCH_TO_BLUETOOTH:
             self.connect_type = "bluetooth"
             return None
+        if expression == REPAIR_BLUETOOTH:
+            self.repaired = True
+            return True
         if page != self.toy_page:
             return None
-        return [self.dongle_connected, self.connect_type]
+        return [self.dongle_connected, self.connect_type, self.repaired]
 
     def switches(self):
         return [page for page, expression in self.evaluated if expression == SWITCH_TO_BLUETOOTH]
@@ -134,6 +139,17 @@ def test_connect_already_on_bluetooth_is_left_alone_and_switched_again_if_it_cha
 
     assert controller.tick() == "ready"
     assert debugger.switches() == ["main"]
+
+
+def test_bluetooth_gaps_are_repaired_once_even_if_connect_was_already_on_bluetooth():
+    debugger = FakeDebugger(connect_type="bluetooth")
+    controller = ConnectController(FakeProcesses(attached()), debugger)
+
+    controller.tick()
+    controller.tick()
+
+    repairs = [page for page, expression in debugger.evaluated if expression == REPAIR_BLUETOOTH]
+    assert repairs == ["main"]
 
 
 def test_only_the_window_holding_the_toy_state_is_switched():

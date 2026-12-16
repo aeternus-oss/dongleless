@@ -46,10 +46,18 @@ jobs:
           pyinstaller --noconfirm --clean --windowed --onedir
           --name Dongleless
           --paths "${{ github.workspace }}"
-          --collect-submodules dongleless
           --collect-submodules pystray
           --distpath dist --workpath build/pyinstaller --specpath build
           installer/launcher.py
+
+      # `setup` without an action changes nothing and exits 2. A frozen build
+      # with a missing module shows an error window instead and never exits.
+      - name: Start the frozen program
+        shell: pwsh
+        run: |
+          $program = Start-Process dist/Dongleless/Dongleless.exe -ArgumentList setup -PassThru
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 2) { throw "Dongleless.exe exited with $($program.ExitCode)" }
 
       - name: Collect license texts
         run: >

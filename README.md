@@ -8,6 +8,8 @@ Dongleless is an independent project. It is not affiliated with, endorsed by or 
 
 Lovense Connect for Windows looks for its USB dongle on the PC's serial ports. Dongleless creates a pair of virtual serial ports with the com0com driver and answers on one of them as the dongle would, so Connect finishes starting up. It then tells Connect to search for toys over the PC's Bluetooth instead of through the dongle.
 
+Connect's Bluetooth mode has two gaps on Windows, which Dongleless fills while Connect runs: the switch on a toy card searches for the toy over Bluetooth, and the card shows whether the toy is connected.
+
 Dongleless never changes Lovense's files or shortcuts, and never sends commands to your toys. Connect does all of that, as usual.
 
 ## Requirements

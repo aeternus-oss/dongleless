@@ -21,7 +21,7 @@ def test_two_messages_in_one_read_keep_the_unfinished_tail():
 
 
 def test_device_type_is_answered_as_a_current_dongle():
-    assert sniff.reply_for(b"DeviceType;") == b"D:99:AABBCCDDEEFF;\r\n"
+    assert sniff.reply_for(b"DeviceType;") == b"D:107:AABBCCDDEEFF;\r\n"
 
 
 @pytest.mark.parametrize(
@@ -116,13 +116,13 @@ def test_replies_and_logs_split_and_invalid_input(tmp_path, capsys):
 
     _, _, log = run_probe(tmp_path, port)
 
-    assert port.written == [b"D:99:AABBCCDDEEFF;\r\n"]
+    assert port.written == [b"D:107:AABBCCDDEEFF;\r\n"]
     assert r"RX b'\xff\xfejunk\r\nDevice'" in log
     assert r"RX b'Type;\r\n'" in log
-    assert r"TX b'D:99:AABBCCDDEEFF;\r\n'" in log
+    assert r"TX b'D:107:AABBCCDDEEFF;\r\n'" in log
     assert re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}", log)
     out = capsys.readouterr().out
-    assert r"TX b'D:99:AABBCCDDEEFF;\r\n'" in out
+    assert r"TX b'D:107:AABBCCDDEEFF;\r\n'" in out
     assert "Bytes received: 21" in out
     assert "Verdict: Connect asked for the dongle" in out
 
@@ -221,3 +221,9 @@ def test_blocked_write_is_logged_and_the_probe_keeps_running(tmp_path, capsys):
     assert "write timeout" in log
     assert r"RX b'again\r\n'" in log
     assert "Verdict: Connect asked for the dongle" in capsys.readouterr().out
+
+
+def test_device_type_is_answered_after_unterminated_binary_noise():
+    noise = b"\xc0\xd1N\x01\xe0\x00\x00\xb0\xc0"
+
+    assert sniff.reply_for(noise + b"DeviceType;") == b"D:107:AABBCCDDEEFF;\r\n"

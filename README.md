@@ -60,6 +60,38 @@ Sources:
 
 If `COM10` or `COM11` is already used by another device, pick two free numbers and pass the second one to the probe with `--port`.
 
+#### Make `COM10` visible to Lovense Connect
+
+com0com puts its ports in its own device class (`CNCPorts`). Lovense Connect only lists the standard `Ports` class, so it never opens `COM10`. Move `COM10` to the standard class.
+
+Save this as `ports-class.ps1` and run it from a PowerShell window opened as administrator with `powershell -ExecutionPolicy Bypass -File ports-class.ps1`:
+
+```powershell
+# The device behind COM10: the A side of the pair you created (CNCA0 if it is your only pair).
+$id = 'COM0COM\PORT\CNCA1'
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class DeviceClass {
+  [StructLayout(LayoutKind.Sequential)] public struct DevInfo { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
+  [DllImport("setupapi.dll", SetLastError=true)] static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr g, IntPtr hwnd);
+  [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SetupDiOpenDeviceInfo(IntPtr set, string id, IntPtr hwnd, int flags, ref DevInfo data);
+  [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SetupDiSetDeviceRegistryProperty(IntPtr set, ref DevInfo data, int prop, byte[] buf, int size);
+  public static string Set(string id, string guid) {
+    IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+    DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(typeof(DevInfo));
+    if (!SetupDiOpenDeviceInfo(set, id, IntPtr.Zero, 0, ref d)) return "open error " + Marshal.GetLastWin32Error();
+    byte[] b = Encoding.Unicode.GetBytes(guid + "\0");
+    if (!SetupDiSetDeviceRegistryProperty(set, ref d, 8, b, b.Length)) return "set error " + Marshal.GetLastWin32Error();
+    return "ok";
+  }
+}
+"@
+[DeviceClass]::Set($id, '{4d36e978-e325-11ce-bfc1-08002be10318}')
+pnputil /restart-device $id
+```
+
+It must print `ok`, and `COM10` then appears under **Ports (COM & LPT)** in Device Manager. This is an unsupported override: run it again if you reinstall or update the pair. To undo it, run the script with com0com's class, `{df799e12-3c56-421b-b298-b6d3642bc878}`, or uninstall com0com.
+
 ### 4. Run the probe
 
 1. Install [uv](https://docs.astral.sh/uv/) in a PowerShell window, then open a new window:
@@ -108,14 +140,14 @@ Observed in Lovense Connect 1.9.11, read for interoperability, and in the dongle
 
 - Connect tries every serial port, with no VID/PID filter, at 115200 8N1 and writes `DeviceType;\r\n`.
 - It accepts as a dongle a reply starting with `D:` (current dongle) or `A:`, `B:`, `C:` (old one).
-- It may send `{"type":"usb","func":"DFU"}` to update firmware. The version is the second field of the `DeviceType;` reply.
+- It asks its server whether the version in the `DeviceType;` reply (the second field) has a firmware update. Version 99 is offered firmware 107; 107 is offered nothing, so the probe reports it. If Lovense releases newer firmware, raise the number. With an older version Connect sends `{"type":"usb","func":"DFU"}`, shows "Your dongle's drivers are being updated" and writes binary data to the port. With the probe there is no hardware to flash; let it time out.
 - JSON messages are newline separated: `usb` (`init`, `search`, `stopSearch`) and `toy` (`search`, `stopSearch`, `statuss`, `command`).
 
 The probe replies with `\r\n`-terminated lines:
 
 | Received | Reply |
 | --- | --- |
-| `DeviceType;` | `D:99:AABBCCDDEEFF;` (high version, so no update is offered) |
+| `DeviceType;`, also after binary bytes on the same line | `D:107:AABBCCDDEEFF;` |
 | JSON `init` | same `type` and `func`, `"result":100` |
 | JSON `search` | same `type` and `func`, `"result":205` |
 | JSON `stopSearch` | same `type` and `func`, `"result":206` |

@@ -13,7 +13,7 @@ import serial
 from serial.tools import list_ports
 
 DONGLE_IDENTITY_REQUEST = b"DeviceType;"
-DONGLE_IDENTITY_REPLY = b"D:99:AABBCCDDEEFF;\r\n"
+DONGLE_IDENTITY_REPLY = b"D:107:AABBCCDDEEFF;\r\n"
 RESULT_BY_FUNC = {"init": 100, "search": 205, "stopSearch": 206}
 BAUD_RATE = 115200
 IO_TIMEOUT_SECONDS = 0.2
@@ -34,8 +34,13 @@ def parse_request(line: bytes) -> dict | None:
     return message
 
 
+def is_identity_request(line: bytes) -> bool:
+    # A firmware update attempt leaves unterminated binary bytes in front of the next request.
+    return line.endswith(DONGLE_IDENTITY_REQUEST)
+
+
 def reply_for(line: bytes) -> bytes | None:
-    if line == DONGLE_IDENTITY_REQUEST:
+    if is_identity_request(line):
         return DONGLE_IDENTITY_REPLY
     request = parse_request(line)
     if request is None or request.get("type") not in ("usb", "toy"):
@@ -91,7 +96,7 @@ class Probe:
             self.pending_predates_reply = bool(self.pending)
 
     def handle(self, line: bytes, sent_after_reply: bool) -> None:
-        if line == DONGLE_IDENTITY_REQUEST:
+        if is_identity_request(line):
             self.asked_for_dongle = True
         request = parse_request(line)
         if request is not None:

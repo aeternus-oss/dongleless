@@ -1,3 +1,4 @@
+import math
 import re
 from types import SimpleNamespace
 
@@ -128,7 +129,8 @@ def test_replies_and_logs_split_and_invalid_input(tmp_path, capsys):
 
 def test_json_request_after_identity_reply_means_accepted(tmp_path, capsys):
     port = FakePort(
-        b'DeviceType;\r\n{"type":"usb","func":"init"}\n',
+        b"DeviceType;\r\n",
+        b'{"type":"usb","func":"init"}\n',
         b'{"type":"usb","func":"DFU"}\n',
     )
 
@@ -138,6 +140,32 @@ def test_json_request_after_identity_reply_means_accepted(tmp_path, capsys):
     assert len(port.written) == 2
     assert "func values seen: DFU, init" in out
     assert "Verdict: Connect accepted the dongle" in out
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b'DeviceType;\r\n{"type":"usb","func":"init"}\r\n'],
+        [b'DeviceType;\r\n{"type":"usb",', b'"func":"init"}\r\n'],
+    ],
+)
+def test_json_sent_before_the_identity_reply_could_be_seen_is_not_acceptance(tmp_path, capsys, chunks):
+    run_probe(tmp_path, FakePort(*chunks))
+
+    assert "Verdict: Connect asked for the dongle" in capsys.readouterr().out
+
+
+def test_port_is_opened_with_a_finite_read_timeout_so_ctrl_c_is_seen(tmp_path):
+    settings_used = {}
+
+    def open_port(name, **settings):
+        settings_used.update(settings)
+        return FakePort()
+
+    sniff.main(["--log", str(tmp_path / "probe.log")], open_port=open_port)
+
+    timeout = settings_used.get("timeout")
+    assert timeout is not None and math.isfinite(timeout) and timeout > 0
 
 
 def test_listen_only_never_replies(tmp_path, capsys):

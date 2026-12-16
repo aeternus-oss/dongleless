@@ -69,6 +69,7 @@ class Probe:
         self.funcs_seen: set[str] = set()
         self.asked_for_dongle = False
         self.identity_sent = False
+        self.pending_predates_reply = False
         self.accepted = False
 
     def listen(self) -> None:
@@ -78,17 +79,24 @@ class Probe:
                 continue
             self.bytes_received += len(chunk)
             self.log.write(f"RX {chunk!r}")
-            lines, self.pending = split_lines(self.pending + chunk)
-            for line in lines:
-                self.handle(line)
+            self.receive(chunk)
 
-    def handle(self, line: bytes) -> None:
+    def receive(self, chunk: bytes) -> None:
+        replied_earlier = self.identity_sent
+        lines, self.pending = split_lines(self.pending + chunk)
+        for line in lines:
+            self.handle(line, sent_after_reply=replied_earlier and not self.pending_predates_reply)
+            self.pending_predates_reply = False
+        if self.identity_sent and not replied_earlier:
+            self.pending_predates_reply = bool(self.pending)
+
+    def handle(self, line: bytes, sent_after_reply: bool) -> None:
         if line == DONGLE_IDENTITY_REQUEST:
             self.asked_for_dongle = True
         request = parse_request(line)
         if request is not None:
             self.funcs_seen.add(request["func"])
-            self.accepted = self.accepted or self.identity_sent
+            self.accepted = self.accepted or sent_after_reply
         reply = None if self.listen_only else reply_for(line)
         if reply is not None:
             self.send(reply)

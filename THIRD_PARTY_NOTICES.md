@@ -23,8 +23,11 @@ Dongleless does not modify com0com. It only runs com0com's own `setupc.exe` to c
 | psutil | BSD-3-Clause | https://github.com/giampaolo/psutil |
 | Pillow | MIT-CMU (HPND) | https://github.com/python-pillow/Pillow |
 | pystray | LGPL-3.0 | https://github.com/moses-palmer/pystray |
+| six (used by pystray) | MIT | https://github.com/benjaminp/six |
 
-pystray is shipped as separate, unmodified Python modules inside the program folder, so it can be replaced with another version.
+The license text of each of these is installed in the `licenses` folder next to the program, including the LGPL-3.0 and GPL-3.0 texts for pystray.
+
+pystray is used unmodified and is compiled into `Dongleless.exe`. To use a modified version of it, rebuild the program from this repository's source with that version, following `.github/workflows/build.yml`.
 
 ## GNU General Public License, version 2
 

@@ -51,6 +51,12 @@ jobs:
           --distpath dist --workpath build/pyinstaller --specpath build
           installer/launcher.py
 
+      - name: Collect license texts
+        run: >
+          uv run --no-project --python 3.12
+          --with pyinstaller --with pillow --with psutil --with pyserial --with pystray
+          python installer/collect_licenses.py build/licenses
+
       - name: Install Inno Setup
         run: choco upgrade innosetup -y --no-progress
 

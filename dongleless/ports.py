@@ -178,12 +178,24 @@ class WindowsSystem:
         return self._winreg
 
     def _setupc_path(self) -> Path | None:
+        for folder in self._com0com_folders():
+            path = folder / "setupc.exe"
+            if path.exists():
+                return path
+        return None
+
+    def _com0com_folders(self):
         for variable in ("ProgramFiles(x86)", "ProgramFiles"):
             if folder := os.environ.get(variable):
-                path = Path(folder) / "com0com" / "setupc.exe"
-                if path.exists():
-                    return path
-        return None
+                yield Path(folder) / "com0com"
+        # A custom folder is recorded by com0com's 32-bit installer.
+        for key in (r"SOFTWARE\WOW6432Node\com0com", r"SOFTWARE\com0com"):
+            try:
+                folder = self._value(key, "Install_Dir")
+            except ImportError:
+                return
+            if folder:
+                yield Path(folder)
 
     def installed(self) -> bool:
         return self._setupc_path() is not None

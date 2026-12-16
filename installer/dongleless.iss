@@ -15,6 +15,10 @@
 #define Com0comFolder "{commonpf64}\com0com"
 #define StateKey "Software\Dongleless"
 #define DriverBlockedExitCode 3
+#define ConnectExe "Lovense_Connect.exe"
+#ifndef LicensesDir
+  #define LicensesDir "..\build\licenses"
+#endif
 
 [Setup]
 AppId={{6C1E0A4B-5F0E-4C59-9E7A-3D1D2F8A7C10}
@@ -55,6 +59,7 @@ es.StartAfterInstall=Iniciar Dongleless ahora
 
 [Files]
 Source: "{#ProgramDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#LicensesDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#Com0comDir}\setup.exe"; DestDir: "{app}\com0com"; DestName: "com0com-setup.exe"; Flags: ignoreversion
 Source: "{#Com0comDir}\ReadMe.txt"; DestDir: "{app}\com0com"; Flags: ignoreversion
 Source: "{#Com0comDir}\ReadMe1st.txt"; DestDir: "{app}\com0com"; Flags: ignoreversion
@@ -84,6 +89,16 @@ begin
     RegValueExists(HKLM32, 'Software\com0com', 'Install_Dir');
 end;
 
+{ Connect holds the other end of the port pair and still listens for a debugger,
+  so it is closed before the pair goes, as Quit in the tray does. }
+procedure CloseConnect;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#ConnectExe}', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure StopRunningCopies;
 var
   ResultCode: Integer;
@@ -93,6 +108,21 @@ begin
     ewWaitUntilTerminated, ResultCode);
 end;
 
+{ A new folder with an unpredictable name that only administrators can write:
+  the elevated com0com setup loads DLLs from its temporary folder. }
+function CreatePrivateTemp(var Folder: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Folder := ExpandConstant('{win}\Temp\{#AppName}-') +
+    IntToStr(Random(1000000000)) + '-' + IntToStr(Random(1000000000));
+  Result := CreateDir(Folder) and
+    Exec(ExpandConstant('{sys}\icacls.exe'),
+      '"' + Folder + '" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+    (ResultCode = 0);
+end;
+
 { com0com's setup is an ANSI NSIS program: a temporary folder whose path has
   characters outside the code page (some user names) breaks it, so it runs
   with an ASCII temporary folder. }
@@ -100,8 +130,13 @@ function ExecWithAsciiTemp(const FileName, Params: String; var ResultCode: Integ
 var
   AsciiTemp, OldTemp, OldTmp: String;
 begin
-  AsciiTemp := ExpandConstant('{commonappdata}\{#AppName}-setup-temp');
-  ForceDirectories(AsciiTemp);
+  if not CreatePrivateTemp(AsciiTemp) then
+  begin
+    Log('Could not create a private temporary folder: ' + AsciiTemp);
+    ResultCode := -1;
+    Result := False;
+    Exit;
+  end;
   OldTemp := GetEnv('TEMP');
   OldTmp := GetEnv('TMP');
   SetEnvironmentVariable('TEMP', AsciiTemp);
@@ -218,6 +253,7 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     StopRunningCopies;
+    CloseConnect;
     RemovePortPair;
     if InstalledCom0comHere then
       UninstallCom0com;

@@ -397,3 +397,14 @@ def test_device_class_and_active_ports_come_from_the_registry():
     assert system.class_of("COM0COM\\PORT\\CNCA0") == COM0COM_CLASS
     assert system.class_of("COM0COM\\PORT\\CNCA7") is None
     assert system.active_ports() == {"COM11"}
+
+
+def test_com0com_in_a_custom_folder_is_found_through_its_registry_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    (tmp_path / "setupc.exe").touch()
+    registry = FakeRegistry(
+        {"SOFTWARE\\WOW6432Node\\com0com": {"Install_Dir": str(tmp_path)}}
+    )
+
+    assert ports.WindowsSystem(registry=registry).installed()

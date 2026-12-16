@@ -74,3 +74,25 @@ def test_workflow_builds_on_pull_requests_and_releases_tags():
     assert "ISCC" in WORKFLOW
     assert "actions/upload-artifact" in WORKFLOW
     assert "if: startsWith(github.ref, 'refs/tags/v')" in WORKFLOW
+
+
+def test_com0com_setup_uses_an_unpredictable_admin_only_temp_folder():
+    assert "setup-temp" not in SCRIPT
+    assert "Random(" in SCRIPT and "/inheritance:r" in SCRIPT
+
+
+def test_uninstall_closes_connect_before_removing_the_port_pair():
+    assert re.search(r"CloseConnect;\s+RemovePortPair;", SCRIPT)
+
+
+def test_license_texts_are_collected_and_installed():
+    assert "collect_licenses.py" in WORKFLOW
+    assert r"{app}\licenses" in SCRIPT
+
+
+def test_repository_carries_licence_notices_and_user_instructions():
+    assert "MIT License" in (ROOT / "LICENSE").read_text(encoding="utf-8")
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    assert "GNU GENERAL PUBLIC LICENSE" in notices
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "SmartScreen" in readme and "not affiliated" in readme.lower()

@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -20,6 +21,7 @@ ENUM_KEY = r"SYSTEM\CurrentControlSet\Enum"
 SERIALCOMM_KEY = r"HARDWARE\DEVICEMAP\SERIALCOMM"
 RESTART_OK = (0, 3010)
 COMMAND_TIMEOUT_SECONDS = 120
+POLICY_RETRY_SECONDS = 60
 # Windows keeps configuring the devices after com0com's installer has returned.
 DRIVER_SETTLE_SECONDS = 60
 SETUPC_PORT = re.compile(r"^\s*CNC([AB])(\d+)\s+PortName=([^,\s]+)(.*)$", re.MULTILINE)
@@ -35,6 +37,15 @@ BLOCKED_MESSAGE = (
     "ports on this PC."
 )
 BLOCKED_EXIT_CODE = 3
+POLICY_MESSAGE = (
+    "Windows enforces a driver policy that keeps out the com0com driver, so "
+    "Dongleless cannot use its virtual ports on this PC."
+)
+DRIVER_POLICY_ID = "8f9cb695-5d48-48d6-a329-7202b44607e3"
+AUDIT_MODE_OPTION = "enabled:audit mode"
+CREATE_NO_WINDOW = 0x08000000
+
+DriverPolicy = Literal["enforced", "evaluation", "absent", "unknown"]
 
 
 class SetupError(RuntimeError):
@@ -311,6 +322,89 @@ class WindowsSystem:
             return names
 
 
+def _citool_path() -> str:
+    system_root = os.environ.get("SystemRoot")
+    if not system_root:
+        return "CiTool.exe"
+    return str(Path(system_root) / "System32" / "CiTool.exe")
+
+
+def _decode(output: bytes) -> str:
+    if output.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in output[:4]:
+        return output.decode("utf-16", errors="replace").lstrip("\ufeff")
+    return output.decode("utf-8-sig", errors="replace")
+
+
+def _policy_state(policy: dict) -> DriverPolicy:
+    enforced = str(policy.get("IsEnforced")).lower()
+    options = policy.get("PolicyOptions") or []
+    if isinstance(options, str):
+        options = options.split(",")
+    if enforced not in ("true", "false") or not isinstance(options, list):
+        logger.warning("Cannot read the driver policy from CiTool output: %r", policy)
+        return "unknown"
+    options = {str(option).strip().lower() for option in options}
+    if enforced == "true" and AUDIT_MODE_OPTION not in options:
+        return "enforced"
+    return "evaluation"
+
+
+def driver_policy(run=subprocess.run) -> DriverPolicy:
+    """Whether Windows enforces the code integrity policy that keeps com0com out."""
+    try:
+        result = run(
+            [_citool_path(), "-lp", "-json"],
+            capture_output=True,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        logger.warning("Cannot read the driver policy: %s", error)
+        return "unknown"
+    if result.returncode != 0:
+        logger.warning("Cannot read the driver policy: CiTool exited with %s", result.returncode)
+        return "unknown"
+    try:
+        policies = json.loads(_decode(result.stdout))["Policies"]
+        for policy in policies:
+            if str(policy["PolicyID"]).strip("{}").lower() == DRIVER_POLICY_ID:
+                return _policy_state(policy)
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        logger.warning("Cannot read the driver policy from CiTool output: %r", error)
+        return "unknown"
+    return "absent"
+
+
+class CachedDriverPolicy:
+    """The policy only changes with a restart, so a definite answer is kept.
+
+    A failed read is retried, but not on every poll of the tray.
+    """
+
+    def __init__(self, read=driver_policy, clock=time.monotonic):
+        self._read = read
+        self._clock = clock
+        self._state: DriverPolicy = "unknown"
+        self._retry_at: float | None = None
+
+    def __call__(self) -> DriverPolicy:
+        if self._state == "unknown" and (self._retry_at is None or self._clock() >= self._retry_at):
+            self._state = self._read()
+            self._retry_at = self._clock() + POLICY_RETRY_SECONDS
+        return self._state
+
+
+_cached_driver_policy = CachedDriverPolicy()
+
+
+def check(system=None, policy: Callable[[], DriverPolicy] = driver_policy) -> bool:
+    """True when com0com can be used, False when the driver policy keeps it out."""
+    if policy() != "enforced":
+        return True
+    system = system or WindowsSystem()
+    return system.installed() and not system.has_problem()
+
+
 def _require_working_driver(system) -> None:
     for _ in range(DRIVER_SETTLE_SECONDS):
         if not system.has_problem():
@@ -367,7 +461,9 @@ def uninstall(system=None) -> None:
         path.parent.rmdir()
 
 
-def status(system=None) -> Literal["ok", "blocked", "missing"]:
+def status(
+    system=None, policy: Callable[[], DriverPolicy] = _cached_driver_policy
+) -> Literal["ok", "blocked", "missing"]:
     system = system or WindowsSystem()
     if system.has_problem():
         return "blocked"
@@ -377,16 +473,26 @@ def status(system=None) -> Literal["ok", "blocked", "missing"]:
         or pair.connect_side not in system.listed_ports()
         or pair.program_side not in system.active_ports()
     ):
+        if not system.installed() and policy() == "enforced":
+            return "blocked"
         return "missing"
     return "ok"
 
 
-def main(argv: list[str] | None = None, system=None) -> int:
+def main(
+    argv: list[str] | None = None,
+    system=None,
+    policy: Callable[[], DriverPolicy] = driver_policy,
+) -> int:
     parser = argparse.ArgumentParser(prog="python -m dongleless.ports")
-    parser.add_argument("command", choices=("install", "uninstall"))
+    parser.add_argument("command", choices=("install", "uninstall", "check"))
     command = parser.parse_args(argv).command
     try:
-        if command == "install":
+        if command == "check":
+            if not check(system=system, policy=policy):
+                print(POLICY_MESSAGE, file=sys.stderr)
+                return BLOCKED_EXIT_CODE
+        elif command == "install":
             install(system=system)
         else:
             uninstall(system=system)

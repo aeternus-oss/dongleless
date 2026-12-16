@@ -6,18 +6,41 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  installer:
-    runs-on: windows-2022
+  zizmor:
+    name: Lint workflows with zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+
+  installer:
+    name: Build the installer
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
 
       - name: Run tests
         run: |
@@ -27,11 +50,17 @@ jobs:
       - name: Choose version
         id: version
         shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.ref }}".StartsWith('refs/tags/v')) {
-            $version = "${{ github.ref_name }}".Substring(1)
+          if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME.StartsWith('v')) {
+            $version = $env:REF_NAME.Substring(1)
           } else {
             $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$') {
+            throw "Version '$version' is not a release version"
           }
           "value=$version" >> $env:GITHUB_OUTPUT
 
@@ -39,14 +68,41 @@ jobs:
         shell: pwsh
         run: ./installer/fetch-com0com.ps1 -Destination build/com0com
 
+      - name: Fetch, verify and install Inno Setup 7
+        shell: pwsh
+        run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
+
+      - name: Create the build environment
+        shell: pwsh
+        run: |
+          uv venv build/venv --python 3.12
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python build/venv/Scripts/python.exe pyinstaller pyserial
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build the program with PyInstaller
+        shell: pwsh
         run: >
-          uv run --no-project --python 3.12
-          --with pyinstaller --with pillow --with psutil --with pyserial --with pystray
-          pyinstaller --noconfirm --clean --windowed --onedir
-          --name Dongleless
-          --paths "${{ github.workspace }}"
-          --collect-submodules pystray
+          ./build/venv/Scripts/pyinstaller.exe --noconfirm --clean --windowed --onedir
+          --name Dongleless --noupx
+          --paths "$env:GITHUB_WORKSPACE"
+          --add-data "$env:GITHUB_WORKSPACE/locales;locales"
+          --exclude-module asyncio
+          --exclude-module bz2
+          --exclude-module concurrent
+          --exclude-module decimal
+          --exclude-module doctest
+          --exclude-module lzma
+          --exclude-module multiprocessing
+          --exclude-module pdb
+          --exclude-module pydoc
+          --exclude-module pydoc_data
+          --exclude-module sqlite3
+          --exclude-module ssl
+          --exclude-module tkinter
+          --exclude-module unittest
+          --exclude-module xml
+          --exclude-module xmlrpc
           --distpath dist --workpath build/pyinstaller --specpath build
           installer/launcher.py
 
@@ -60,29 +116,129 @@ jobs:
           if ($program.ExitCode -ne 2) { throw "Dongleless.exe exited with $($program.ExitCode)" }
 
       - name: Collect license texts
-        run: >
-          uv run --no-project --python 3.12
-          --with pyinstaller --with pillow --with psutil --with pyserial --with pystray
-          python installer/collect_licenses.py build/licenses
-
-      - name: Install Inno Setup
-        run: choco upgrade innosetup -y --no-progress
+        shell: pwsh
+        run: ./build/venv/Scripts/python.exe installer/collect_licenses.py build/licenses
 
       - name: Build the installer with Inno Setup
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.version.outputs.value }}" installer/dongleless.iss
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer/dongleless.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/upload-artifact@v4
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: build/venv
+          format: spdx-json
+          output-file: dist/dongleless-${{ steps.version.outputs.value }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Write the sizes to the job summary
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $installer = (Get-Item "dist/Dongleless-Setup-$env:APP_VERSION.exe").Length
+          $program = (Get-ChildItem dist/Dongleless -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $rows = @(
+            '## Sizes', '',
+            '| File | Bytes | MiB |', '| --- | ---: | ---: |',
+            ('| Dongleless-Setup-{0}.exe | {1} | {2:N1} |' -f $env:APP_VERSION, $installer, ($installer / 1MB)),
+            ('| dist/Dongleless (unpacked) | {0} | {1:N1} |' -f $program, ($program / 1MB))
+          )
+          $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Dongleless-Setup-${{ steps.version.outputs.value }}
-          path: dist/Dongleless-Setup-${{ steps.version.outputs.value }}.exe
+          path: |
+            dist/Dongleless-Setup-${{ steps.version.outputs.value }}.exe
+            dist/dongleless-${{ steps.version.outputs.value }}.spdx.json
           if-no-files-found: error
 
-      - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  release:
+    name: Publish the release
+    needs: [zizmor, installer]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          files: dist/Dongleless-Setup-${{ steps.version.outputs.value }}.exe
-          fail_on_unmatched_files: true
+          name: Dongleless-Setup-${{ needs.installer.outputs.version }}
+          path: ${{ runner.temp }}/assets
+
+      - name: Write SHA256SUMS
+        env:
+          ASSETS_DIR: ${{ runner.temp }}/assets
+          VERSION: ${{ needs.installer.outputs.version }}
+        run: |
+          cd "$ASSETS_DIR"
+          installer="Dongleless-Setup-$VERSION.exe"
+          sbom="dongleless-$VERSION.spdx.json"
+          for file in "$installer" "$sbom"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::$file is missing from the build artifact"
+              exit 1
+            fi
+          done
+          sha256sum -- "$installer" "$sbom" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      # GitHub offers attestations to private repositories only on Enterprise Cloud.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.event.repository.visibility == 'public'
+        with:
+          subject-checksums: ${{ runner.temp }}/assets/SHA256SUMS
+
+      - name: Write the release notes
+        env:
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+          VERSION: ${{ needs.installer.outputs.version }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          cat > "$NOTES_FILE" <<NOTES
+          Download \`Dongleless-Setup-$VERSION.exe\` and run it.
+
+          ## Verify the download
+
+          Put the installer and \`SHA256SUMS\` in one folder, then check the checksum:
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS --ignore-missing
+          \`\`\`
+
+          \`dongleless-$VERSION.spdx.json\` is the SPDX software bill of materials of the build environment.
+          NOTES
+          if [ "$VISIBILITY" = "public" ]; then
+            cat >> "$NOTES_FILE" <<NOTES
+
+          Then check the build provenance attestation:
+
+          \`\`\`sh
+          gh attestation verify Dongleless-Setup-$VERSION.exe --repo aeternus-oss/dongleless
+          \`\`\`
+          NOTES
+          fi
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.installer.outputs.version }}
+          ASSETS_DIR: ${{ runner.temp }}/assets
+          NOTES_FILE: ${{ runner.temp }}/release-notes.md
+        run: |
+          gh release create "$REF_NAME" \
+            "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" \
+            "$ASSETS_DIR/SHA256SUMS" \
+            "$ASSETS_DIR/dongleless-$VERSION.spdx.json" \
+            --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
+            --notes-file "$NOTES_FILE" --verify-tag

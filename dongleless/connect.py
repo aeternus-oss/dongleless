@@ -87,12 +87,14 @@ def free_local_port() -> int:
 class WindowsConnectProcesses:
     """The per-user install of Connect and its processes. Never writes to its folder."""
 
-    def __init__(self, local_app_data: Path | str | None = None, psutil=None, popen=subprocess.Popen):
-        if psutil is None:
-            import psutil
+    def __init__(self, local_app_data: Path | str | None = None, system=None, popen=subprocess.Popen):
+        if system is None:
+            from dongleless.winprocess import WindowsProcessApi
+
+            system = WindowsProcessApi()
         root = local_app_data or os.environ.get("LOCALAPPDATA")
         self._exe = Path(root) / "Lovense" / "Connect" / CONNECT_IMAGE_NAME if root else None
-        self._psutil = psutil
+        self._system = system
         self._popen = popen
 
     def is_installed(self) -> bool:
@@ -100,29 +102,27 @@ class WindowsConnectProcesses:
 
     def running(self) -> list[ConnectProcess]:
         found = []
-        for process in self._own_processes():
-            try:
-                arguments = process.cmdline()
-            except self._psutil.Error:
+        for pid in self._own_processes():
+            arguments = self._system.command_line(pid)
+            if arguments is None:
                 continue
             # Chromium's helper processes carry --type=; only the main one owns the port.
             if not any(argument.startswith("--type=") for argument in arguments):
-                found.append(ConnectProcess(process.pid, _debugging_port(arguments)))
+                found.append(ConnectProcess(pid, _debugging_port(arguments)))
         return found
 
     def close(self) -> None:
         killed = []
-        for process in self._own_processes():
+        for pid in self._own_processes():
             try:
-                process.kill()
-            except self._psutil.NoSuchProcess:
-                continue
-            except self._psutil.Error as error:
-                raise OSError(f"Cannot close Connect process {process.pid}: {error!r}") from error
-            killed.append(process)
-        _, alive = self._psutil.wait_procs(killed, timeout=CLOSE_TIMEOUT_SECONDS)
+                if not self._system.kill(pid):
+                    continue
+            except OSError as error:
+                raise OSError(f"Cannot close Connect process {pid}: {error!r}") from error
+            killed.append(pid)
+        alive = self._system.wait_gone(killed, timeout=CLOSE_TIMEOUT_SECONDS)
         if alive:
-            raise OSError(f"Connect is still running: {[process.pid for process in alive]}")
+            raise OSError(f"Connect is still running: {alive}")
 
     def start(self, debugging_port: int) -> None:
         self._popen(
@@ -132,19 +132,16 @@ class WindowsConnectProcesses:
         )
 
     def _own_processes(self):
-        """Every process running from this user's install, helpers included."""
+        """The pid of every process running from this user's install, helpers included."""
         if self._exe is None:
             return
         expected = ntpath.normcase(str(self._exe))
-        for process in self._psutil.process_iter(["name"]):
-            if (process.info["name"] or "").casefold() != CONNECT_IMAGE_NAME.casefold():
+        for process in self._system.list_processes():
+            if process.name.casefold() != CONNECT_IMAGE_NAME.casefold():
                 continue
-            try:
-                path = process.exe()
-            except self._psutil.Error:
-                continue
-            if ntpath.normcase(path) == expected:
-                yield process
+            path = self._system.image_path(process.pid)
+            if path is not None and ntpath.normcase(path) == expected:
+                yield process.pid
 
 
 def _debugging_port(arguments: list[str]) -> int | None:

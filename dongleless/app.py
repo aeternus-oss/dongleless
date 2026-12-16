@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Literal
 
 from dongleless import dongle, ports, texts
+from dongleless import inspect as connect_inspection
 from dongleless.connect import CdpDebugger, ConnectController, WindowsConnectProcesses
+from dongleless.tray import NativeTray
 
 State = Literal["ready", "waiting", "not_installed", "blocked", "missing", "error"]
 
@@ -94,47 +96,32 @@ class Dongleless:
 def run_tray(
     program,
     words: dict[str, str],
-    pystray,
-    draw_icon: Callable,
+    create_tray: Callable,
     stop: threading.Event,
     poll_seconds: float = POLL_SECONDS,
 ) -> None:
     """Show the tray icon and poll the program until Quit is picked."""
     state: State = "waiting"
-    menu = pystray.Menu(
-        pystray.MenuItem(lambda item: words[state], None, enabled=False),
-        pystray.MenuItem(words["quit"], lambda icon, item: stop.set()),
-    )
-    icon = pystray.Icon("Dongleless", draw_icon(state), words[state], menu)
+    tray = create_tray(words[state], words[state], words["quit"], stop.set)
+    tray.set_state(ICON_COLORS[state], words[state], words[state])
 
     # Polling and shutting down share this thread, so Quit cannot race a Connect restart.
-    def watch(icon) -> None:
+    def watch(tray) -> None:
         nonlocal state
         try:
-            icon.visible = True
             while not stop.is_set():
                 current = program.poll()
                 if current != state:
                     state = current
-                    icon.icon = draw_icon(state)
-                    icon.title = words[state]
-                    icon.update_menu()
+                    tray.set_state(ICON_COLORS[state], words[state], words[state])
                 stop.wait(poll_seconds)
         finally:
             try:
                 program.shutdown()
             finally:
-                icon.stop()
+                tray.stop()
 
-    icon.run(setup=watch)
-
-
-def draw_icon(state: State):
-    from PIL import Image, ImageDraw
-
-    image = Image.new("RGBA", (64, 64))
-    ImageDraw.Draw(image).ellipse((4, 4, 60, 60), fill=ICON_COLORS[state])
-    return image
+    tray.run(watch)
 
 
 def claim_single_instance(kernel32=None, last_error: Callable[[], int] | None = None) -> bool:
@@ -171,26 +158,32 @@ def start_tray(claim: Callable[[], bool] = claim_single_instance) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[log_handler(os.environ.get("LOCALAPPDATA"))],
     )
-    import pystray
-
     program = Dongleless(
         connect=ConnectController(WindowsConnectProcesses(), CdpDebugger()),
         port_status=ports.status,
         load_pair=ports.load,
         serve=dongle.serve,
     )
-    language_id = ctypes.WinDLL("kernel32").GetUserDefaultUILanguage()
-    run_tray(program, texts.for_language(language_id), pystray, draw_icon, threading.Event())
+    run_tray(program, texts.for_user(), NativeTray, threading.Event())
     return 0
 
 
-def main(argv: list[str] | None = None, tray=start_tray, setup=ports.main) -> int:
+def main(
+    argv: list[str] | None = None,
+    tray=start_tray,
+    setup=ports.main,
+    inspect=connect_inspection.main,
+) -> int:
     parser = argparse.ArgumentParser(prog="dongleless")
-    parser.add_argument("command", nargs="?", default="tray", choices=("tray", "setup"))
-    parser.add_argument("action", nargs="?", choices=("install", "uninstall"))
+    parser.add_argument(
+        "command", nargs="?", default="tray", choices=("tray", "setup", "inspect-connect")
+    )
+    parser.add_argument("action", nargs="?", choices=("install", "uninstall", "check"))
     arguments = parser.parse_args(argv)
     if (arguments.command == "setup") != (arguments.action is not None):
-        parser.error("setup takes install or uninstall; tray takes nothing")
+        parser.error("setup takes install, uninstall or check; other commands take nothing")
     if arguments.command == "setup":
         return setup([arguments.action])
+    if arguments.command == "inspect-connect":
+        return inspect()
     return tray()

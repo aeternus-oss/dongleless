@@ -2,11 +2,13 @@ import logging
 import runpy
 import sys
 import threading
+from inspect import signature
 from pathlib import Path
 
 import pytest
 
-from dongleless import app, texts
+from dongleless import app, ports, texts
+from dongleless import inspect as connect_inspection
 from dongleless.ports import PortPair
 
 ENTRY_SCRIPT = Path(app.__file__).with_name("__main__.py")
@@ -31,7 +33,7 @@ def test_the_tray_is_the_default_command(argv):
     assert setup.received == []
 
 
-@pytest.mark.parametrize("action", ["install", "uninstall"])
+@pytest.mark.parametrize("action", ["install", "uninstall", "check"])
 def test_setup_delegates_to_the_port_setup_and_returns_its_exit_code(action):
     tray, setup = Calls(), Calls(result=3)
 
@@ -40,15 +42,40 @@ def test_setup_delegates_to_the_port_setup_and_returns_its_exit_code(action):
     assert tray.received == []
 
 
-@pytest.mark.parametrize("argv", [["setup"], ["tray", "install"], ["bogus"], ["setup", "bogus"]])
+def test_inspect_connect_runs_the_inspection_and_returns_its_exit_code():
+    tray, setup, inspect = Calls(), Calls(), Calls(result=1)
+
+    assert app.main(["inspect-connect"], tray=tray, setup=setup, inspect=inspect) == 1
+    assert inspect.received == [()]
+    assert tray.received == setup.received == []
+
+
+def test_the_real_commands_are_wired_by_default():
+    parameters = signature(app.main).parameters
+
+    assert parameters["setup"].default is ports.main
+    assert parameters["inspect"].default is connect_inspection.main
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["setup"],
+        ["tray", "install"],
+        ["bogus"],
+        ["setup", "bogus"],
+        ["inspect-connect", "check"],
+        ["tray", "check"],
+    ],
+)
 def test_a_wrong_command_line_is_refused(argv):
-    tray, setup = Calls(), Calls()
+    tray, setup, inspect = Calls(), Calls(), Calls()
 
     with pytest.raises(SystemExit) as stopped:
-        app.main(argv, tray=tray, setup=setup)
+        app.main(argv, tray=tray, setup=setup, inspect=inspect)
 
     assert stopped.value.code == 2
-    assert tray.received == setup.received == []
+    assert tray.received == setup.received == inspect.received == []
 
 
 def test_the_entry_script_also_runs_outside_its_package_as_in_a_frozen_build(monkeypatch):
@@ -183,57 +210,17 @@ def test_shutting_down_closes_connect_before_the_fake_dongle():
     assert events == ["tick", "close connect", "stop serving COM11"]
 
 
-STATES = ["ready", "waiting", "not_installed", "blocked", "missing", "error"]
-WINDOWS_TOOLTIP_LIMIT = 127
-SPANISH_MEXICO, SPANISH_SPAIN, ENGLISH_US, FRENCH = 0x080A, 0x0C0A, 0x0409, 0x040C
+class FakeTray:
+    """Runs the watcher on the calling thread and records what the icon showed."""
 
-
-@pytest.mark.parametrize(
-    ("language_id", "quit_label"),
-    [(SPANISH_MEXICO, "Salir"), (SPANISH_SPAIN, "Salir"), (ENGLISH_US, "Quit"), (FRENCH, "Quit")],
-)
-def test_the_texts_follow_the_windows_display_language(language_id, quit_label):
-    assert texts.for_language(language_id)["quit"] == quit_label
-
-
-@pytest.mark.parametrize("language_id", [ENGLISH_US, SPANISH_MEXICO])
-def test_every_state_has_its_own_sentence_that_fits_the_tooltip(language_id):
-    words = texts.for_language(language_id)
-    sentences = [words[state] for state in STATES]
-
-    assert len(set(sentences)) == len(STATES)
-    assert all(0 < len(sentence) <= WINDOWS_TOOLTIP_LIMIT for sentence in sentences)
-
-
-@pytest.mark.parametrize("language_id", [ENGLISH_US, SPANISH_MEXICO])
-def test_the_blocked_driver_text_never_suggests_weakening_windows(language_id):
-    sentence = texts.for_language(language_id)["blocked"].casefold()
-
-    assert "com0com" in sentence
-    for forbidden in ("secure boot", "arranque seguro", "test sign", "testsigning", "prueba"):
-        assert forbidden not in sentence
-
-
-class FakeMenuItem:
-    def __init__(self, text, action, enabled=True):
-        self._text = text
-        self.action = action
-        self.enabled = enabled
-
-    @property
-    def text(self):
-        return self._text(self) if callable(self._text) else self._text
-
-
-class FakeIcon:
-    def __init__(self, name, icon, title, menu):
-        self.icon, self.title, self.menu = icon, title, menu
-        self.visible = False
-        self.menu_updates = 0
+    def __init__(self, tooltip, status, quit_label, on_quit):
+        self.quit_label = quit_label
+        self.quit = on_quit
+        self.shown = [(None, tooltip, status)]
         self.stopped = False
 
-    def update_menu(self):
-        self.menu_updates += 1
+    def set_state(self, color, tooltip, status):
+        self.shown.append((color, tooltip, status))
 
     def stop(self):
         self.stopped = True
@@ -242,73 +229,61 @@ class FakeIcon:
         setup(self)
 
 
-class FakePystray:
-    MenuItem = FakeMenuItem
-
+class Trays:
     def __init__(self):
-        self.icons = []
+        self.created = []
 
-    def Menu(self, *items):
-        return items
-
-    def Icon(self, *arguments):
-        self.icons.append(FakeIcon(*arguments))
-        return self.icons[-1]
+    def __call__(self, *arguments):
+        self.created.append(FakeTray(*arguments))
+        return self.created[-1]
 
 
 class ScriptedProgram:
     """Reports the given states in turn, then lets the user pick Quit."""
 
-    def __init__(self, pystray, *states):
-        self.pystray = pystray
+    def __init__(self, trays, *states):
+        self.trays = trays
         self.states = list(states)
-        self.seen = []
         self.shut_down = False
 
     def poll(self):
         state = self.states.pop(0)
         if not self.states:
-            _status, quit_item = self.pystray.icons[0].menu
-            quit_item.action(self.pystray.icons[0], quit_item)
+            self.trays.created[0].quit()
         return state
 
     def shutdown(self):
-        icon = self.pystray.icons[0]
-        status, _ = icon.menu
-        self.seen.append((icon.visible, icon.icon, icon.title, status.text, status.enabled))
+        assert not self.trays.created[0].stopped
         self.shut_down = True
 
 
-def test_the_tray_icon_shows_the_state_and_quit_shuts_down():
-    pystray = FakePystray()
-    words = texts.for_language(ENGLISH_US)
-    program = ScriptedProgram(pystray, "waiting", "ready")
+def test_the_tray_icon_shows_each_change_of_state_and_quit_shuts_down():
+    trays = Trays()
+    words = texts.load("en")
+    program = ScriptedProgram(trays, "waiting", "ready", "ready")
 
-    app.run_tray(program, words, pystray, lambda state: f"{state} image", threading.Event(), poll_seconds=0)
+    app.run_tray(program, words, trays, threading.Event(), poll_seconds=0)
 
-    assert program.seen == [(True, "ready image", words["ready"], words["ready"], False)]
-    assert pystray.icons[0].menu_updates == 1
-    assert pystray.icons[0].stopped
+    [shown] = trays.created
+    assert shown.shown[1:] == [
+        ("#e0a100", words["waiting"], words["waiting"]),
+        ("#2e9e44", words["ready"], words["ready"]),
+    ]
+    assert program.shut_down
+    assert shown.stopped
 
 
 def test_quit_is_labelled_in_the_chosen_language():
-    pystray = FakePystray()
+    trays = Trays()
 
-    app.run_tray(
-        ScriptedProgram(pystray, "ready"),
-        texts.for_language(SPANISH_MEXICO),
-        pystray,
-        str,
-        threading.Event(),
-        poll_seconds=0,
-    )
+    app.run_tray(ScriptedProgram(trays, "ready"), texts.load("es"), trays, threading.Event(), poll_seconds=0)
 
-    assert pystray.icons[0].menu[1].text == "Salir"
+    assert trays.created[0].quit_label == "Salir"
 
 
 def test_the_icon_is_removed_even_when_shutting_down_fails():
-    pystray = FakePystray()
-    program = ScriptedProgram(pystray, "ready")
+    trays = Trays()
+    program = ScriptedProgram(trays, "ready")
 
     def fail():
         raise OSError("cannot close")
@@ -316,9 +291,9 @@ def test_the_icon_is_removed_even_when_shutting_down_fails():
     program.shutdown = fail
 
     with pytest.raises(OSError):
-        app.run_tray(program, texts.for_language(ENGLISH_US), pystray, str, threading.Event(), poll_seconds=0)
+        app.run_tray(program, texts.load("en"), trays, threading.Event(), poll_seconds=0)
 
-    assert pystray.icons[0].stopped
+    assert trays.created[0].stopped
 
 
 class FakeKernel32:
@@ -384,6 +359,6 @@ def test_quit_during_a_check_waits_for_it_before_shutting_down():
         def shutdown(self):
             events.append("shut down")
 
-    app.run_tray(QuitMidCheck(), texts.for_language(ENGLISH_US), FakePystray(), str, stop, poll_seconds=0)
+    app.run_tray(QuitMidCheck(), texts.load("en"), Trays(), stop, poll_seconds=0)
 
     assert events == ["check finished", "shut down"]

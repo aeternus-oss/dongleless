@@ -20,14 +20,8 @@ Dongleless does not modify com0com. It only runs com0com's own `setupc.exe` to c
 | Python | PSF License 2.0 | https://www.python.org/ |
 | PyInstaller bootloader | GPL-2.0-or-later with the PyInstaller bootloader exception | https://github.com/pyinstaller/pyinstaller |
 | pyserial | BSD-3-Clause | https://github.com/pyserial/pyserial |
-| psutil | BSD-3-Clause | https://github.com/giampaolo/psutil |
-| Pillow | MIT-CMU (HPND) | https://github.com/python-pillow/Pillow |
-| pystray | LGPL-3.0 | https://github.com/moses-palmer/pystray |
-| six (used by pystray) | MIT | https://github.com/benjaminp/six |
 
-The license text of each of these is installed in the `licenses` folder next to the program, including the LGPL-3.0 and GPL-3.0 texts for pystray.
-
-pystray is used unmodified and is compiled into `Dongleless.exe`. To use a modified version of it, rebuild the program from this repository's source with that version, following `.github/workflows/build.yml`.
+The license text of each of these is installed in the `licenses` folder next to the program.
 
 ## GNU General Public License, version 2
 

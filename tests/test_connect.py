@@ -15,6 +15,7 @@ from dongleless.connect import (
     DebuggerError,
     WindowsConnectProcesses,
 )
+from dongleless.winprocess import ProcessInfo
 
 # Verbatim from requirement S4.
 SWITCH_TO_BLUETOOTH = 'hy.toy.connectToyType="bluetooth";hy.toy.setConnectToyMethod("bluetooth")'
@@ -304,44 +305,48 @@ def test_close_logs_instead_of_raising_so_quit_can_finish(caplog):
     assert "access denied" in caplog.text
 
 
-class FakePsutil:
-    class Error(Exception):
-        pass
-
-    class NoSuchProcess(Error):
-        pass
-
-    class AccessDenied(Error):
-        pass
+class FakeSystem:
+    """Stands in for `winprocess.WindowsProcessApi`."""
 
     def __init__(self, *processes):
-        self.processes = list(processes)
+        self.processes = {process.pid: process for process in processes}
 
-    def process_iter(self, attrs):
-        return list(self.processes)
+    def list_processes(self):
+        return [ProcessInfo(process.pid, process.name) for process in self.processes.values()]
 
-    def wait_procs(self, processes, timeout):
-        alive = [process for process in processes if not process.dies]
-        return [process for process in processes if process.dies], alive
+    def image_path(self, pid):
+        process = self.processes.get(pid)
+        return None if process is None or process.denied else process.path
+
+    def command_line(self, pid):
+        process = self.processes.get(pid)
+        return None if process is None or process.denied or process.gone else [process.path, *process.arguments]
+
+    def kill(self, pid):
+        process = self.processes[pid]
+        if process.kill_denied:
+            raise OSError("access denied")
+        if process.gone:
+            return False
+        process.killed = True
+        return True
+
+    def wait_gone(self, pids, timeout):
+        self.waited = (list(pids), timeout)
+        return [pid for pid in pids if not self.processes[pid].dies]
 
 
 class FakeProcess:
     def __init__(self, pid, exe, *arguments, name="Lovense_Connect.exe", dies=True):
         self.pid = pid
-        self.info = {"name": name}
+        self.name = name
         self.path = str(exe)
         self.arguments = list(arguments)
         self.dies = dies
         self.killed = False
-
-    def exe(self):
-        return self.path
-
-    def cmdline(self):
-        return [self.path, *self.arguments]
-
-    def kill(self):
-        self.killed = True
+        self.denied = False
+        self.gone = False
+        self.kill_denied = False
 
 
 @pytest.fixture
@@ -356,15 +361,15 @@ def installed(tmp_path):
 
 def test_connect_is_found_only_at_its_per_user_path(installed, tmp_path):
     local_app_data, _ = installed
-    processes = WindowsConnectProcesses(local_app_data, psutil=FakePsutil())
+    processes = WindowsConnectProcesses(local_app_data, system=FakeSystem())
 
     assert processes.is_installed()
-    assert not WindowsConnectProcesses(tmp_path / "elsewhere", psutil=FakePsutil()).is_installed()
+    assert not WindowsConnectProcesses(tmp_path / "elsewhere", system=FakeSystem()).is_installed()
 
 
 def test_only_the_main_processes_of_the_installed_connect_are_listed_with_their_port(installed):
     local_app_data, exe = installed
-    psutil = FakePsutil(
+    system = FakeSystem(
         FakeProcess(1, str(exe).upper()),
         FakeProcess(2, exe, "--remote-debugging-port=50123"),
         FakeProcess(3, exe, "--type=renderer", "--remote-debugging-port=50123"),
@@ -372,7 +377,7 @@ def test_only_the_main_processes_of_the_installed_connect_are_listed_with_their_
         FakeProcess(5, exe, name="explorer.exe"),
     )
 
-    running = WindowsConnectProcesses(local_app_data, psutil=psutil).running()
+    running = WindowsConnectProcesses(local_app_data, system=system).running()
 
     assert running == [ConnectProcess(1, None), ConnectProcess(2, 50123)]
 
@@ -380,13 +385,44 @@ def test_only_the_main_processes_of_the_installed_connect_are_listed_with_their_
 def test_a_process_that_exits_while_being_listed_is_skipped(installed):
     local_app_data, exe = installed
     gone = FakeProcess(1, exe)
+    gone.gone = True
 
-    def vanish():
-        raise FakePsutil.NoSuchProcess()
+    assert WindowsConnectProcesses(local_app_data, system=FakeSystem(gone)).running() == []
 
-    gone.cmdline = vanish
 
-    assert WindowsConnectProcesses(local_app_data, psutil=FakePsutil(gone)).running() == []
+def test_only_the_main_process_reports_the_debugging_port(installed):
+    local_app_data, exe = installed
+    system = FakeSystem(
+        FakeProcess(10, exe, "--remote-debugging-port=9333"),
+        FakeProcess(11, exe, "--type=gpu-process", "--remote-debugging-port=9333"),
+        FakeProcess(12, exe, "--type=utility"),
+    )
+
+    assert WindowsConnectProcesses(local_app_data, system=system).running() == [ConnectProcess(10, 9333)]
+
+
+def test_processes_whose_path_or_command_line_is_denied_are_skipped(installed):
+    local_app_data, exe = installed
+    hidden_path, hidden_arguments = FakeProcess(1, exe), FakeProcess(2, exe, "--remote-debugging-port=1")
+    hidden_path.denied = True
+    hidden_arguments.gone = True
+    visible = FakeProcess(3, exe, "--remote-debugging-port=50123")
+
+    running = WindowsConnectProcesses(local_app_data, system=FakeSystem(hidden_path, hidden_arguments, visible)).running()
+
+    assert running == [ConnectProcess(3, 50123)]
+
+
+def test_closing_skips_processes_that_already_exited_and_waits_for_the_rest(installed):
+    local_app_data, exe = installed
+    gone, main = FakeProcess(1, exe), FakeProcess(2, exe)
+    gone.gone = True
+    system = FakeSystem(gone, main)
+
+    WindowsConnectProcesses(local_app_data, system=system).close()
+
+    assert main.killed
+    assert system.waited[0] == [2]
 
 
 def test_closing_kills_every_connect_process_including_its_helpers(installed):
@@ -394,7 +430,7 @@ def test_closing_kills_every_connect_process_including_its_helpers(installed):
     main, helper = FakeProcess(1, exe), FakeProcess(2, exe, "--type=gpu-process")
     other = FakeProcess(3, exe, name="explorer.exe")
 
-    WindowsConnectProcesses(local_app_data, psutil=FakePsutil(main, helper, other)).close()
+    WindowsConnectProcesses(local_app_data, system=FakeSystem(main, helper, other)).close()
 
     assert (main.killed, helper.killed, other.killed) == (True, True, False)
 
@@ -403,22 +439,17 @@ def test_closing_kills_every_connect_process_including_its_helpers(installed):
 def test_a_connect_that_will_not_close_raises_an_os_error(installed, outcome):
     local_app_data, exe = installed
     stubborn = FakeProcess(1, exe, dies=False)
-    if outcome == "denied":
-
-        def deny():
-            raise FakePsutil.AccessDenied()
-
-        stubborn.kill = deny
+    stubborn.kill_denied = outcome == "denied"
 
     with pytest.raises(OSError):
-        WindowsConnectProcesses(local_app_data, psutil=FakePsutil(stubborn)).close()
+        WindowsConnectProcesses(local_app_data, system=FakeSystem(stubborn)).close()
 
 
 def test_connect_is_started_with_the_port_as_a_separate_argument(installed):
     local_app_data, exe = installed
     calls = []
     processes = WindowsConnectProcesses(
-        local_app_data, psutil=FakePsutil(), popen=lambda command, **options: calls.append((command, options))
+        local_app_data, system=FakeSystem(), popen=lambda command, **options: calls.append((command, options))
     )
 
     processes.start(50123)

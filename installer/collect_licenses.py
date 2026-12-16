@@ -8,7 +8,7 @@ from importlib import metadata
 from pathlib import Path
 
 # pyserial's wheel carries no license file, so its text lives in installer/licenses.
-PACKAGES = ("psutil", "pillow", "pystray", "six", "pyinstaller")
+PACKAGES = ("pyinstaller",)
 LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE")
 
 

@@ -1,5 +1,6 @@
-; Dongleless installer. Needs Inno Setup 6.3 or later.
+; Dongleless installer. Needs Inno Setup 7 (installed by fetch-innosetup.ps1).
 ; Built by .github/workflows/build.yml after PyInstaller and fetch-com0com.ps1.
+; Signing is opt-in: pass /DSignToolName=<name> and /S<name>=<command> to ISCC.
 
 #define AppName "Dongleless"
 #define AppExe "Dongleless.exe"
@@ -30,9 +31,12 @@ DefaultDirName={autopf}\{#AppName}
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
+SetupArchitecture=x64
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 WizardStyle=modern
+ShowLanguageDialog=auto
+UsePreviousLanguage=yes
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 SetupLogging=yes
@@ -40,22 +44,12 @@ Compression=lzma2
 SolidCompression=yes
 OutputDir=..\dist
 OutputBaseFilename=Dongleless-Setup-{#AppVersion}
+#ifdef SignToolName
+SignTool={#SignToolName}
+SignedUninstaller=yes
+#endif
 
-[Languages]
-Name: "en"; MessagesFile: "compiler:Default.isl"
-Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
-
-[CustomMessages]
-en.Com0comFailed=The com0com driver could not be installed (code %1). Dongleless cannot work without it.%n%nRun this installer again. If it fails again, report the problem and attach this file:%n%2
-es.Com0comFailed=No se pudo instalar el controlador com0com (código %1). Dongleless no funciona sin él.%n%nEjecute este instalador otra vez. Si vuelve a fallar, informe el problema y adjunte este archivo:%n%2
-en.DriverBlocked=Windows blocked the com0com driver that Dongleless needs, so Dongleless cannot work on this PC.%n%nDongleless stays installed and its icon next to the clock will say so. You can uninstall it from Settings > Apps > Installed apps.
-es.DriverBlocked=Windows bloqueó el controlador com0com que Dongleless necesita, así que Dongleless no puede funcionar en este equipo.%n%nDongleless queda instalado y su icono junto al reloj lo indicará. Puede desinstalarlo desde Configuración > Aplicaciones > Aplicaciones instaladas.
-en.PortSetupFailed=Dongleless could not create its virtual ports (code %1).%n%nRestart the PC and run this installer again. If it still fails, report the problem and attach this file:%n%2
-es.PortSetupFailed=Dongleless no pudo crear sus puertos virtuales (código %1).%n%nReinicie el equipo y ejecute este instalador otra vez. Si sigue fallando, informe el problema y adjunte este archivo:%n%2
-en.PortRemovalFailed=Dongleless could not remove its virtual ports (code %1). The rest of the uninstall continues.
-es.PortRemovalFailed=Dongleless no pudo quitar sus puertos virtuales (código %1). El resto de la desinstalación continúa.
-en.StartAfterInstall=Start Dongleless now
-es.StartAfterInstall=Iniciar Dongleless ahora
+#include "messages.iss"
 
 [Files]
 Source: "{#ProgramDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -74,7 +68,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKLM; Subkey: "{#StateKey}"; Flags: uninsdeletekey
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:StartAfterInstall}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 function SetEnvironmentVariable(Name, Value: String): Boolean;
@@ -188,6 +182,22 @@ begin
       ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
 end;
 
+{ Run before com0com: when Windows enforces a driver policy that keeps the
+  com0com driver out, neither com0com nor the port pair is installed. The
+  program stays installed and its tray icon says the driver is blocked. }
+function DriverPolicyAllowsCom0com: Boolean;
+var
+  ResultCode: Integer;
+begin
+  if not Exec(ExpandConstant('{app}\{#AppExe}'), 'setup check', ExpandConstant('{app}'),
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    ResultCode := -1;
+  Log('Driver policy check exit code: ' + IntToStr(ResultCode));
+  Result := ResultCode <> {#DriverBlockedExitCode};
+  if not Result then
+    SuppressibleMsgBox(CustomMessage('DriverPolicyEnforced'), mbError, MB_OK, IDOK);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningCopies;
@@ -198,6 +208,8 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    if not DriverPolicyAllowsCom0com then
+      Exit;
     if Com0comPresent then
       Log('com0com is already installed; leaving it as it is')
     else if not InstallCom0com then

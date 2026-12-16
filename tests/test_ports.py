@@ -1,3 +1,5 @@
+import json
+import logging
 import subprocess
 from contextlib import contextmanager
 
@@ -435,3 +437,169 @@ def test_install_waits_for_the_devices_to_settle(tmp_path, monkeypatch, waits):
 
     assert ports.load() == pair
     assert waits == [1, 1, 1]
+
+
+DRIVER_POLICY_ID = "8F9CB695-5D48-48D6-A329-7202B44607E3"
+
+
+def citool_output(policy_id=DRIVER_POLICY_ID, enforced=True, options=()):
+    policy = {
+        "PolicyID": policy_id,
+        "BasePolicyID": policy_id,
+        "FriendlyName": "Driver policy",
+        "Version": 2814751463915520,
+        "VersionString": "10.0.0.0",
+        "IsSystemPolicy": True,
+        "IsSignedPolicy": True,
+        "IsOnDisk": False,
+        "IsEnforced": enforced,
+        "IsAuthorized": True,
+        "PolicyOptions": list(options) if isinstance(options, tuple) else options,
+    }
+    other = dict(policy, PolicyID="d2bda982-ccf6-4344-ac5b-0b44427b6816", IsEnforced=True)
+    return json.dumps({"Policies": [other, policy], "OperationResult": 0})
+
+
+class CitoolRunner:
+    def __init__(self, stdout="", returncode=0, error=None, encoding="utf-8"):
+        self.stdout = stdout.encode(encoding) if isinstance(stdout, str) else stdout
+        self.returncode = returncode
+        self.error = error
+        self.calls = []
+
+    def __call__(self, args, **options):
+        self.calls.append((args, options))
+        if self.error is not None:
+            raise self.error
+        return subprocess.CompletedProcess(args, self.returncode, self.stdout, b"")
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (citool_output(), "enforced"),
+        (citool_output(f"{{{DRIVER_POLICY_ID.lower()}}}"), "enforced"),
+        (citool_output(enforced=False), "evaluation"),
+        (citool_output(options=["Enabled:Audit Mode"]), "evaluation"),
+        (citool_output("0283ac0f-fff1-49ae-ada1-8a933130cad6"), "absent"),
+    ],
+)
+def test_driver_policy_is_read_from_citool(output, expected, monkeypatch, tmp_path):
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "Windows"))
+    run = CitoolRunner(output)
+
+    assert ports.driver_policy(run=run) == expected
+    args, options = run.calls[0]
+    assert args == [str(tmp_path / "Windows" / "System32" / "CiTool.exe"), "-lp", "-json"]
+    assert options["timeout"] == ports.COMMAND_TIMEOUT_SECONDS
+
+
+def test_driver_policy_reads_utf16_citool_output():
+    run = CitoolRunner("\ufeff" + citool_output(), encoding="utf-16-le")
+
+    assert ports.driver_policy(run=run) == "enforced"
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        CitoolRunner(error=FileNotFoundError("CiTool.exe")),
+        CitoolRunner(error=subprocess.TimeoutExpired("CiTool.exe", 120)),
+        CitoolRunner(citool_output(), returncode=1),
+        CitoolRunner("not json"),
+        CitoolRunner('{"Policies": "none"}'),
+        CitoolRunner("[]"),
+    ],
+    ids=["missing", "timeout", "failed", "bad-json", "bad-shape", "not-an-object"],
+)
+def test_an_unreadable_driver_policy_is_unknown_and_logged(run, caplog):
+    with caplog.at_level(logging.WARNING, logger=ports.__name__):
+        assert ports.driver_policy(run=run) == "unknown"
+
+    assert "driver policy" in caplog.text.lower()
+
+
+@pytest.mark.parametrize(
+    ("policy", "installed", "problem", "expected"),
+    [
+        ("enforced", False, False, 3),
+        ("enforced", True, True, 3),
+        ("enforced", True, False, 0),
+        ("evaluation", False, False, 0),
+        ("absent", False, False, 0),
+        ("unknown", False, False, 0),
+    ],
+)
+def test_check_refuses_only_an_enforced_policy_without_working_com0com(
+    policy, installed, problem, expected, capsys
+):
+    system = FakeSystem()
+    system.installed = lambda: installed
+    system.problem = problem
+
+    assert ports.main(["check"], system=system, policy=lambda: policy) == expected
+    if expected:
+        assert "policy" in capsys.readouterr().err.lower()
+
+
+def test_check_never_creates_or_removes_ports():
+    system = FakeSystem()
+    system.installed = lambda: False
+
+    ports.main(["check"], system=system, policy=lambda: "enforced")
+
+    assert system.changes == []
+
+
+def test_status_is_blocked_when_the_policy_keeps_com0com_out():
+    system = FakeSystem()
+    system.installed = lambda: False
+
+    assert ports.status(system=system, policy=lambda: "enforced") == "blocked"
+    assert ports.status(system=system, policy=lambda: "absent") == "missing"
+
+
+def test_status_reads_the_policy_only_when_com0com_is_missing():
+    asked = []
+
+    def policy():
+        asked.append(True)
+        return "enforced"
+
+    system = FakeSystem()
+    ports.install(system=system)
+
+    assert ports.status(system=system, policy=policy) == "ok"
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("enforced", "options", "expected"),
+    [
+        ("true", [], "enforced"),
+        ("True", None, "enforced"),
+        ("false", [], "evaluation"),
+        (True, "Enabled:Audit Mode, Enabled:Unsigned", "evaluation"),
+        (1, [], "unknown"),
+        (True, 7, "unknown"),
+    ],
+)
+def test_driver_policy_never_reads_an_unexpected_shape_as_not_enforced_silently(
+    enforced, options, expected, caplog
+):
+    run = CitoolRunner(citool_output(enforced=enforced, options=options))
+
+    with caplog.at_level(logging.WARNING, logger=ports.__name__):
+        assert ports.driver_policy(run=run) == expected
+
+    assert ("driver policy" in caplog.text.lower()) is (expected == "unknown")
+
+
+def test_the_tray_retries_a_failed_policy_read_later_and_keeps_a_definite_one():
+    answers = iter(["unknown", "enforced"])
+    now = [0.0]
+    policy = ports.CachedDriverPolicy(read=lambda: next(answers), clock=lambda: now[0])
+
+    assert [policy(), policy()] == ["unknown", "unknown"]
+    now[0] = ports.POLICY_RETRY_SECONDS
+    assert [policy(), policy()] == ["enforced", "enforced"]

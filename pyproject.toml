@@ -9,6 +9,7 @@ description = "Use Lovense Connect with the PC's own Bluetooth, without a dongle
 requires-python = ">=3.10"
 dependencies = [
     "pillow",
+    "psutil",
     "pyserial",
     "pystray",
     "websocket-client",

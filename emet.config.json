@@ -7,7 +7,8 @@
   },
   "ticket": {
     "idPattern": "^LOV-\\d+$",
-    "branchPrefix": "lov"
+    "branchPrefix": "lov",
+    "idExample": "LOV-12"
   },
   "concurrency": {
     "waveSize": 4,
@@ -22,18 +23,26 @@
       "onPrMerge": "automatic"
     },
     "github": {
-      "priorityLabels": {},
+      "priorityLabels": {
+        "1": "Priority: Critical",
+        "2": "Priority: High",
+        "3": "Priority: Medium",
+        "4": "Priority: Low"
+      },
       "stateLabels": {
         "todo": "status:todo",
         "in-progress": "status:in-progress",
         "in-review": "status:in-review"
       }
-    }
+    },
+    "readyLabel": "ready-for-agent"
   },
   "preflight": {
     "requiredFiles": [],
     "requiredCommands": [
-      "gh"
+      "gh",
+      "uv",
+      "uvx"
     ]
   },
   "handoff": {
@@ -42,7 +51,7 @@
     "autoChain": true,
     "launcher": "auto",
     "permissionMode": "bypassPermissions",
-    "afterSpec": "none"
+    "afterSpec": "release"
   },
   "interview": {
     "research": true
@@ -50,7 +59,7 @@
   "landing": {
     "mode": "pr",
     "unit": "spec",
-    "specMergeMethod": "merge",
+    "specMergeMethod": "squash",
     "pushSpecBranch": true
   },
   "gate": {
@@ -81,7 +90,7 @@
       },
       "high": {
         "model": "opus",
-        "effort": "medium"
+        "effort": "high"
       },
       "recheck": {
         "model": "sonnet",
@@ -94,7 +103,12 @@
     }
   },
   "review": {
-    "highRiskPaths": []
+    "highRiskPaths": [
+      "installer/",
+      "dongleless/ports.py",
+      "dongleless/connect.py",
+      ".github/rulesets/"
+    ]
   },
   "budgets": {
     "workerAttempts": 2,
@@ -111,16 +125,34 @@
   },
   "specs": {
     "dir": "docs/specs",
-    "enabled": false
+    "enabled": true
   },
   "commands": {
     "selfCheck": [
       "uv run --with pytest --with pyserial pytest -q",
       "uvx ruff check ."
     ],
-    "fullSuite": "uv run --with pytest --with pyserial pytest -q && uvx ruff check ."
+    "fullSuite": {
+      "run": "uv run --with pytest --with pyserial pytest -q && uvx ruff check ."
+    },
+    "workerScopedSuite": "uv run --with pytest --with pyserial pytest -q"
   },
   "worktree": {
     "bootstrap": []
+  },
+  "validate": {
+    "coupledSurfaces": [
+      {
+        "source": "dongleless/texts.py",
+        "dependents": "README.md"
+      }
+    ]
+  },
+  "attention": {
+    "alert": true
+  },
+  "commit": {
+    "trailer": "Refs",
+    "trailerPosition": "body"
   }
 }

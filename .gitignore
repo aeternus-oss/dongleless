@@ -2,3 +2,7 @@
 # emet local tracker: tickets are versioned, tracker state is not.
 .emet/*
 !.emet/tickets/
+
+# probe logs and Python caches
+*.log
+__pycache__/

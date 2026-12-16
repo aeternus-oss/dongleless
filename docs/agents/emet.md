@@ -15,12 +15,15 @@ literal calls `/emet` makes to create, read, and transition tickets here, and
 
 ## Ticket ids and branches
 
-- Ticket id shape: `^LOV-\d+$` (e.g. `LOV-1`).
+- Ticket id shape: `^LOV-\d+$`. `ticket.idExample` is `LOV-12`, a two-digit
+  example of that shape. emet 0.25 marks the field deprecated and reads
+  nothing from it.
 - Worker branch: `lov-<n>-<slug>` — each worker checks this out
   itself at worktree step 0. Local-only, never pushed.
-- Commit: add a trailer line referencing the ticket at the end of the commit
-  body (see `commit.trailer`/`commit.trailerPosition` in `emet.config.json` if
-  this repo wants something other than the built-in default).
+- Commit: end the commit body with a `Refs: #<issue>` line
+  (`commit.trailer: Refs`, `commit.trailerPosition: body`). It links the commit
+  to its ticket without closing it; the PR's `Closes #N` does the closing.
+- `tracker.prReference` is not set: the schema marks it deprecated.
 
 ## Worktree setup
 
@@ -30,6 +33,12 @@ that's built into `/emet` itself, identical in every repo, and nothing
 below needs to restate it.
 
 No bootstrap: scripts declare dependencies inline (PEP 723) and `uv` resolves them.
+
+## Preflight
+
+`preflight.requiredCommands` is `gh`, `uv` and `uvx`. The tracker needs `gh`,
+and both test and lint commands need `uv`/`uvx`, so a missing one stops the
+run before any worker is dispatched.
 
 ## Self-check
 
@@ -41,9 +50,11 @@ Tests use a fake serial port; nothing needs Windows or Bluetooth.
 ## Gates and budgets
 
 `emet verify <ticket>` runs `commands.workerScopedSuite` itself after each
-worker. A worker that reports green is not trusted on its word. After a
-wave's branches are merged, `commands.fullSuite` runs once on the
-integration branch, and a red result blocks the PR and `autoChain`.
+worker. A worker that reports green is not trusted on its word. Here the
+scoped suite is the whole pytest run, which is small enough to need no
+narrower scope. After a wave's branches are merged, `commands.fullSuite`
+(pytest, then ruff) runs once on the integration branch, and a red result
+blocks the PR and `autoChain`.
 `emet gate` then makes the merge/chain decision, within the limits set in
 `budgets` (`workerAttempts`, `reviewRounds`, `stallNudgeCap`). Change those
 values in `emet.config.json`, and record the reason here.
@@ -52,7 +63,29 @@ values in `emet.config.json`, and record the reason here.
 `docs/agents/codebase.md`). Each worker brief includes only the sections
 that match the ticket's edit surfaces. After an auto-merge,
 `emet spec-merge` folds the spec's requirement deltas into `specs.dir`
-(default `docs/specs/`).
+(default `docs/specs/`). `specs.enabled` is `true`, so the behaviour each spec
+shipped stays written down in the repo.
+
+## Review, landing and alerts
+
+- `models.reviewer.high` is `opus` at `high` effort: a high-tier review gets
+  more effort than a medium one.
+- `review.highRiskPaths` sends changes to `installer/`, `dongleless/ports.py`,
+  `dongleless/connect.py` and `.github/rulesets/` to the high tier. These
+  install drivers, drive ports and the Bluetooth connection, or guard the
+  trunk, and the fake serial port in the tests cannot show every failure there.
+  `.github/rulesets/` does not exist yet; the entry covers it once added.
+- `validate.coupledSurfaces` pairs `dongleless/texts.py` with `README.md`:
+  the README quotes what the program says, so `emet validate` rejects a plan
+  that puts the README in a later wave than the texts change. The same wave,
+  or the README first, passes.
+- `landing.specMergeMethod` is `squash`, one commit on trunk per spec, to
+  match emet, jobship, aokit and snug.
+- `handoff.afterSpec` is `release`: when a spec's last wave lands, `/emet`
+  opens a release PR and stops for a person to decide.
+- `attention.alert` is `true`: a session that needs a decision raises one
+  Orca unread mark (or `notify-send`), so an unattended run does not wait
+  unnoticed.
 
 ## Concurrency
 

@@ -1,115 +1,95 @@
-# dongleless
+# Dongleless
 
-Lovense Virtual Bluetooth: virtual serial dongle for Lovense Connect using the PC's built-in Bluetooth
+Use Lovense Connect on Windows with your PC's own Bluetooth, without the Lovense USB dongle.
 
-## Detection probe
+Dongleless is an independent project. It is not affiliated with, endorsed by or supported by Lovense. "Lovense" and "Lovense Connect" are names of their owner, used here only to say which program Dongleless works with.
 
-`sniff.py` answers one question: does Lovense Connect talk to a virtual serial port as if it were the Lovense USB dongle? It stands in for the dongle, records everything Connect sends and replies only enough to keep it talking. It does not reach any toy.
+## How it works
 
-Connect writes to `COM10`, com0com carries the bytes to `COM11`, and the probe reads them there.
+Lovense Connect for Windows looks for its USB dongle on the PC's serial ports. Dongleless creates a pair of virtual serial ports with the com0com driver and answers on one of them as the dongle would, so Connect finishes starting up. It then tells Connect to search for toys over the PC's Bluetooth instead of through the dongle.
 
-## Run the test on Windows 11
+Dongleless never changes Lovense's files or shortcuts, and never sends commands to your toys. Connect does all of that, as usual.
 
-Unplug the real Lovense dongle first.
+## Requirements
 
-### 1. Read this before installing com0com
+- Windows 10 or 11, 64-bit (x64). Windows on Arm is not supported.
+- Bluetooth on the PC, turned on.
+- [Lovense Connect](https://www.lovense.com/) for Windows, installed for your user.
+- An administrator account, once, to install.
 
-com0com is a kernel driver. Its project publishes no build signed through Microsoft's current Hardware Dev Center program. Its "signed" builds are cross-signed with a publisher's own certificate:
+## Install
 
-| Build | Certificate issued | With Secure Boot on |
-| --- | --- | --- |
-| 2.2.2.0 x64 signed | 2010 | Meets Microsoft's exception for certificates issued before 29 July 2015 |
-| 3.0.0.0 signed | 2016 | Does not meet that exception, expect Windows to block it |
+1. Download `Dongleless-Setup-<version>.exe` from the [Releases](../../releases) page.
+2. Open it. Windows asks for administrator permission: choose **Yes**.
+3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The installer is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page.
+4. Follow the installer. It installs:
+   - Dongleless, which starts by itself each time you sign in to Windows.
+   - The com0com virtual serial port driver, version 2.2.2.0, if it is not installed already.
+   - A pair of virtual ports on two free COM numbers.
+5. Windows may ask whether to install device software from **Steven William Hatchett**. That is the publisher who signed this com0com driver. Choose **Install**.
+6. At the end, leave **Start Dongleless now** checked and choose **Finish**.
 
-Use **2.2.2.0 x64 signed**.
+Run the installer again at any time to repair the ports. Running it twice changes nothing that is already in place.
 
-Windows 11 24H2 and later may still block it. Starting with the April 2026 update, Windows stops trusting cross-signed drivers that are not on Microsoft's allow list. The policy first runs in an evaluation mode that only audits, then enforces on PCs that loaded no such driver during the evaluation. Whether com0com is on the allow list is not documented.
+## Use
 
-These conclusions come from the signatures inside the packages and from Microsoft's documentation. They have not been tried on a Windows 11 machine.
+1. Unplug the real Lovense dongle if you have one.
+2. Open Lovense Connect as you always do. The first time, Dongleless closes it and opens it again once, so it can talk to it. This is expected.
+3. When the Dongleless icon next to the clock says **Ready**, choose **Add Toy(s)** in Connect. Connect searches over Bluetooth.
 
-If Windows blocks the driver (Device Manager shows a warning on the com0com devices), stop there and report it. Do not turn off Secure Boot or enable test signing without accepting that it weakens the security of the whole PC.
+The icon tells you what is happening. Hover over it, or click it, to read the message:
 
-Sources:
+| Icon says | What to do |
+| --- | --- |
+| Ready | In Lovense Connect, choose Add Toy(s). |
+| Waiting for Lovense Connect | Open Lovense Connect and wait a few seconds. |
+| Lovense Connect is not installed | Install Lovense Connect, then open it. |
+| Windows blocked the com0com driver | Restart the PC. If it stays, Dongleless cannot work on this PC. See [Risks](#risks). |
+| The virtual port is missing | Run the Dongleless installer again. |
+| Something went wrong | Close Lovense Connect, wait a few seconds and open it again. |
 
-- [Kernel-mode code signing policy](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-)
-- [Removing trust for the cross-signed driver program](https://techcommunity.microsoft.com/blog/windows-itpro-blog/advancing-windows-driver-security-removing-trust-for-the-cross-signed-driver-pro/4504818)
-- [com0com downloads](https://sourceforge.net/projects/com0com/files/com0com/)
+To stop, right-click the icon and choose **Quit**. Dongleless closes Lovense Connect first, so your toys disconnect, then exits. It starts again the next time you sign in, or from **Dongleless** in the Start menu.
 
-### 2. Install com0com
+Messages follow the Windows display language: Spanish if Windows is in Spanish, English otherwise.
 
-1. Download [com0com-2.2.2.0-x64-fre-signed.zip](https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/com0com-2.2.2.0-x64-fre-signed.zip/download) and extract it.
-2. Run `setup.exe` as administrator and follow the wizard.
-3. If Windows asks whether to trust software from "Steven William Hatchett", that is the publisher who signed this build.
+If something fails, the log is in `%LOCALAPPDATA%\Dongleless\dongleless.log`. Attach it when you report a problem.
 
-### 3. Create the `COM10` and `COM11` pair
+## Uninstall
 
-1. Open **Setup Command Prompt** from the com0com folder in the Start menu, as administrator.
-2. Create the pair:
+Open **Settings > Apps > Installed apps**, find **Dongleless** and choose **Uninstall**.
 
-   ```
-   install PortName=COM10 PortName=COM11
-   ```
+This stops Dongleless, removes the program, its sign-in entry and the port pair it created. It removes com0com only if the Dongleless installer installed it. If you had com0com before, it stays as it was. Lovense Connect is not touched.
 
-3. Check it:
+## Risks
 
-   ```
-   list
-   ```
+**The com0com driver may be blocked by Windows.** com0com is a kernel driver. The 2.2.2.0 build Dongleless installs is signed with a certificate from 2010, under Microsoft's old cross-signing program. Windows 11 24H2 and later are removing trust in such drivers unless Microsoft allows them, and whether com0com is allowed is not documented. If Windows blocks it, the installer and the icon say so, and Dongleless cannot work on that PC. Do not turn off Windows security features to work around it: that weakens the security of the whole PC. Uninstall Dongleless instead.
 
-   The output must show one port named `COM10` and its partner named `COM11`. Device Manager must show them without warnings.
+Sources: [Kernel-mode code signing policy](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-), [Removing trust for the cross-signed driver program](https://techcommunity.microsoft.com/blog/windows-itpro-blog/advancing-windows-driver-security-removing-trust-for-the-cross-signed-driver-pro/4504818).
 
-If `COM10` or `COM11` is already used by another device, pick two free numbers and pass the second one to the probe with `--port`.
+**Lovense Connect runs with a debugging port while Dongleless is on.** To switch Connect to Bluetooth, Dongleless restarts it with a remote debugging port, which lets programs on the same PC control Connect. The port listens only on your own PC (127.0.0.1), never on the network, and its number changes each time. Any program already running on your PC could still use it while Connect is open. Dongleless itself only uses it to choose Bluetooth. If that is not acceptable on your PC, do not use Dongleless.
 
-#### Make `COM10` visible to Lovense Connect
+**It can stop working after a Lovense Connect update.** Dongleless depends on how Connect behaves today. An update may change that.
 
-com0com puts its ports in its own device class (`CNCPorts`). Lovense Connect only lists the standard `Ports` class, so it never opens `COM10`. Move `COM10` to the standard class.
+## License
 
-Save this as `ports-class.ps1` and run it from a PowerShell window opened as administrator with `powershell -ExecutionPolicy Bypass -File ports-class.ps1`:
+Dongleless is released under the [MIT License](LICENSE). com0com is free software under the GNU General Public License, version 2; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for it and the other bundled components, with links to their source code.
 
-```powershell
-# The device behind COM10: the A side of the pair you created (CNCA0 if it is your only pair).
-$id = 'COM0COM\PORT\CNCA1'
-Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices; using System.Text;
-public static class DeviceClass {
-  [StructLayout(LayoutKind.Sequential)] public struct DevInfo { public int cbSize; public Guid ClassGuid; public int DevInst; public IntPtr Reserved; }
-  [DllImport("setupapi.dll", SetLastError=true)] static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr g, IntPtr hwnd);
-  [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SetupDiOpenDeviceInfo(IntPtr set, string id, IntPtr hwnd, int flags, ref DevInfo data);
-  [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool SetupDiSetDeviceRegistryProperty(IntPtr set, ref DevInfo data, int prop, byte[] buf, int size);
-  public static string Set(string id, string guid) {
-    IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
-    DevInfo d = new DevInfo(); d.cbSize = Marshal.SizeOf(typeof(DevInfo));
-    if (!SetupDiOpenDeviceInfo(set, id, IntPtr.Zero, 0, ref d)) return "open error " + Marshal.GetLastWin32Error();
-    byte[] b = Encoding.Unicode.GetBytes(guid + "\0");
-    if (!SetupDiSetDeviceRegistryProperty(set, ref d, 8, b, b.Length)) return "set error " + Marshal.GetLastWin32Error();
-    return "ok";
-  }
-}
-"@
-[DeviceClass]::Set($id, '{4d36e978-e325-11ce-bfc1-08002be10318}')
-pnputil /restart-device $id
+## For developers
+
+The program lives in `dongleless/`; `python -m dongleless` starts the tray program and `python -m dongleless setup install|uninstall` creates or removes the port pair (exit code 3 means Windows blocked the driver). The installer script is `installer/dongleless.iss`; `.github/workflows/build.yml` builds it on a Windows runner with PyInstaller and Inno Setup, on pull requests (as an artifact) and on `v*` tags (as a release asset).
+
+```
+uv run --with pytest --with pyserial pytest -q
+uvx ruff check .
 ```
 
-It must print `ok`, and `COM10` then appears under **Ports (COM & LPT)** in Device Manager. This is an unsupported override: run it again if you reinstall or update the pair. To undo it, run the script with com0com's class, `{df799e12-3c56-421b-b298-b6d3642bc878}`, or uninstall com0com.
+### Detection probe
 
-### 4. Run the probe
+`sniff.py` stands in for the dongle on a com0com port pair, records everything Lovense Connect sends and replies only enough to keep it talking. It does not reach any toy. It needs a port pair whose Connect side is in the `Ports` class, which `python -m dongleless setup install` creates and records in `%PROGRAMDATA%\Dongleless\ports.json`. Quit Dongleless first, since it holds the program side, then pass that side (`program_side`) to the probe:
 
-1. Install [uv](https://docs.astral.sh/uv/) in a PowerShell window, then open a new window:
-
-   ```
-   winget install --id=astral-sh.uv -e
-   ```
-
-2. Download this repository and go to its folder.
-3. Start the probe:
-
-   ```
-   uv run sniff.py
-   ```
-
-   It prints `Listening on COM11 at 115200 8N1` and waits. uv fetches Python and `pyserial` on the first run.
-
-Options:
+```
+uv run sniff.py --port COM11
+```
 
 | Option | Effect |
 | --- | --- |
@@ -117,24 +97,16 @@ Options:
 | `--log PATH` | Write the log somewhere else. The default is `sniff.log` in the current folder, appended to on each run |
 | `--listen-only` | Record without ever replying |
 
-If the port is missing or busy, the probe lists the available ports and exits.
-
-### 5. Open Lovense Connect
-
-With the probe running, close Lovense Connect completely and open it again. Wait about a minute. If Connect offers to search for toys, start a search. Every received chunk and every reply appears in the console with a timestamp.
-
-### 6. Read the verdict
-
-Press **Ctrl+C** in the probe window. It prints the number of bytes received, the `func` values seen, the verdict and the log file path.
+Press **Ctrl+C** to stop. It prints the bytes received, the `func` values seen, a verdict and the log path:
 
 | Verdict | Meaning |
 | --- | --- |
-| `nothing received` | Connect never wrote to the port. Check the pair with `list`, that the probe is on the other end of it, and restart Connect |
+| `nothing received` | Connect never wrote to the port. Check the pair and that the probe is on its other end, then restart Connect |
 | `data received, but no DeviceType; request` | Something wrote to the port but never asked for the dongle. Keep the log |
 | `Connect asked for the dongle` | Connect sent `DeviceType;` but no JSON request followed the reply. Expected with `--listen-only` |
 | `Connect accepted the dongle` | Connect sent a JSON request after the `D:` reply, so it treats the probe as a dongle |
 
-## Protocol notes
+### Protocol notes
 
 Observed in Lovense Connect 1.9.11, read for interoperability, and in the dongle support of [Buttplug](https://github.com/buttplugio/buttplug) (BSD-3).
 
@@ -152,10 +124,3 @@ The probe replies with `\r\n`-terminated lines:
 | JSON `search` | same `type` and `func`, `"result":205` |
 | JSON `stopSearch` | same `type` and `func`, `"result":206` |
 | `DFU` and anything else | none |
-
-## Development
-
-```
-uv run --with pytest --with pyserial pytest -q
-uvx ruff check .
-```

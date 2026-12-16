@@ -26,13 +26,17 @@ no adapter layer to keep in sync with `gh`'s own flags.
 GitHub Issues has no native priority field or workflow states. This repo uses
 label maps instead (`tracker.github` in `emet.config.json`):
 
-- `priorityLabels`: empty; tickets are ordered by `createdAt` ascending; `emet doctor` reports that explicitly rather than letting
-  the coordinator assume it honors priority it doesn't have.
+- `priorityLabels`: `Priority: Critical` (1), `Priority: High` (2),
+  `Priority: Medium` (3), `Priority: Low` (4), with the emet default descriptions and colors.
 - `stateLabels`: `{"todo":"status:todo","in-progress":"status:in-progress","in-review":"status:in-review"}`
   — `emet init` created these three labels in this repo (`gh label create
   --force`, idempotent) if they didn't already exist. `done`/`canceled` are
   inferred from the issue's own `closed`/`stateReason` — no label needed for
   those two.
+
+`tracker.readyLabel` is `ready-for-agent`, the label that marks a ticket an
+agent can pick up (see [triage-labels.md](triage-labels.md)). emet 0.25 marks
+the field deprecated and reads nothing from it.
 
 Deliberately **not** using GitHub Projects v2 Status fields here: they need
 `gh auth refresh -s project`, a board per repo, and GraphQL — too much setup

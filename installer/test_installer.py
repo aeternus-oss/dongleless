@@ -96,3 +96,9 @@ def test_repository_carries_licence_notices_and_user_instructions():
     assert "GNU GENERAL PUBLIC LICENSE" in notices
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "SmartScreen" in readme and "not affiliated" in readme.lower()
+
+
+def test_no_code_line_starts_with_a_bracket():
+    # Inno Setup reads such a line as a section tag and stops compiling.
+    code = SCRIPT.split("\n[Code]\n", 1)[1]
+    assert not re.search(r"^\s*\[", code, re.MULTILINE)

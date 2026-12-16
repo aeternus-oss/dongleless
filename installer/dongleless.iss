@@ -169,8 +169,8 @@ begin
     RegWriteStringValue(HKLM, '{#StateKey}', 'Com0comFolder', Folder);
   end
   else
-    SuppressibleMsgBox(FmtMessage(CustomMessage('Com0comFailed'),
-      [IntToStr(ResultCode), ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(FmtMessage(CustomMessage('Com0comFailed'), [IntToStr(ResultCode),
+      ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
 end;
 
 procedure CreatePortPair;
@@ -184,8 +184,8 @@ begin
   if ResultCode = {#DriverBlockedExitCode} then
     SuppressibleMsgBox(CustomMessage('DriverBlocked'), mbError, MB_OK, IDOK)
   else if ResultCode <> 0 then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('PortSetupFailed'),
-      [IntToStr(ResultCode), ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
+    SuppressibleMsgBox(FmtMessage(CustomMessage('PortSetupFailed'), [IntToStr(ResultCode),
+      ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

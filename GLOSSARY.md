@@ -11,3 +11,9 @@
 **Fake dongle**: the part of Dongleless that stands in for the dongle, only so that Connect unlocks.
 
 **Toy**: a Lovense device reached over Bluetooth.
+
+**Connect inspection**: the read-only report on how Connect is built and where it opens the dongle port. It is not the Probe.
+
+**Driver policy**: Windows' trust rule for kernel drivers. When it is enforced, the virtual port driver is blocked.
+
+**Locale**: one language of Dongleless's texts.

@@ -1,27 +1,3 @@
-### Requirement: Tray uses the Win32 API directly
-Source: #19 S5
-The tray SHALL use ctypes, with a status line, Quit and in-memory icons.
-
-#### Scenario: Explorer restart
-- WHEN Explorer restarts
-- THEN the icon returns with the current state
-
-### Requirement: Connect processes are handled with ctypes
-Source: #19 S6
-Finding, reading, killing and waiting for Connect processes SHALL use ctypes, skipping access-denied and helper processes.
-
-#### Scenario: Debugging port
-- WHEN Connect runs with `--remote-debugging-port=9333`
-- THEN `running()` reports 9333 for the main process only
-
-### Requirement: Pyserial is the only runtime dependency
-Source: #19 S7
-The build SHALL ship pyserial as its only runtime dependency, without UPX, and CI SHALL report onedir and installer sizes.
-
-#### Scenario: CI build
-- WHEN CI builds
-- THEN the summary shows both sizes and the smoke test exits 2
-
 ### Requirement: Release workflows are hardened
 Source: #19 S8
 Workflows SHALL use SHA-pinned actions, least privilege, a tag-only release job and a hash-pinned Inno Setup 7.
@@ -37,3 +13,43 @@ A `v*` tag SHALL publish the installer, SHA256SUMS, an SBOM and a provenance att
 #### Scenario: Tagged release
 - WHEN a tag is pushed
 - THEN `gh attestation verify` passes on the installer
+
+### Requirement: The program is one Rust binary
+Source: #35 S1
+The program SHALL be a single `Dongleless.exe` built with Cargo, with the `dongleless` (tray) and `dongleless inspect-connect` commands, and the repository SHALL hold no Python.
+
+#### Scenario: Repository search
+- WHEN the repository is searched
+- THEN there is no `*.py` file or `pyproject.toml`, and `cargo test` passes on Linux
+
+### Requirement: Connect control states and restart
+Source: #35 S2
+Connect control SHALL report `ready`, `waiting`, `not_installed` or `error`, use fixed CDP expressions, allow 60 seconds for startup and restart Connect at most once with a debugging port.
+
+#### Scenario: Unlock answers false
+- WHEN the debugger answers the unlock with `false`
+- THEN the state is `waiting`, and after 60 seconds it is `error`
+
+### Requirement: Native notification-area tray
+Source: #35 S3
+The tray SHALL be a Windows notification-area icon with the state as tooltip and a menu with the state line and Quit.
+
+#### Scenario: Unsupported language
+- WHEN the Windows UI language has no locale
+- THEN the tooltip uses the text of `locales/en/tray.ftl`
+
+### Requirement: Size and safety gates
+Source: #35 S5
+The release `.exe` SHALL be at most 6 MiB, CI SHALL run tests, clippy, fmt and audit, and `unsafe` SHALL exist only in the `win32` module.
+
+#### Scenario: Oversized build
+- WHEN the built `.exe` exceeds 6 MiB
+- THEN the CI size gate fails
+
+### Requirement: The installer ships the Rust binary
+Source: #35 S6
+The installer SHALL install `Dongleless.exe` version 0.4.0, and CI SHALL run the installed program with `--version`.
+
+#### Scenario: Installer smoke test
+- WHEN CI builds the installer
+- THEN the installed `.exe` prints `0.4.0`

@@ -41,8 +41,6 @@
     "requiredFiles": [],
     "requiredCommands": [
       "gh",
-      "uv",
-      "uvx",
       "cargo"
     ]
   },
@@ -106,8 +104,6 @@
   "review": {
     "highRiskPaths": [
       "installer/",
-      "dongleless/ports.py",
-      "dongleless/connect.py",
       ".github/rulesets/",
       "src/connect.rs",
       "src/cdp.rs",
@@ -134,13 +130,12 @@
   },
   "commands": {
     "selfCheck": [
-      "sh -c 'if [ -d dongleless ]; then uv run --with pytest --with pyserial pytest -q && uvx ruff check .; fi'",
-      "sh -c 'if [ -f Cargo.toml ]; then cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check; fi'"
+      "sh -c 'cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check'"
     ],
     "fullSuite": {
-      "run": "sh -c 'if [ -d dongleless ]; then uv run --with pytest --with pyserial pytest -q && uvx ruff check .; fi && if [ -f Cargo.toml ]; then cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check; fi'"
+      "run": "sh -c 'cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check'"
     },
-    "workerScopedSuite": "sh -c 'if [ -d dongleless ]; then uv run --with pytest --with pyserial pytest -q; fi && if [ -f Cargo.toml ]; then cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check; fi'"
+    "workerScopedSuite": "sh -c 'cargo test --workspace && cargo clippy --workspace -- -D warnings && cargo fmt --check'"
   },
   "worktree": {
     "bootstrap": []

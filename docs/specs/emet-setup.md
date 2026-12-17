@@ -6,17 +6,17 @@ Source: #15 S1
 - THEN the reviewer is opus at high effort
 
 ### Requirement: High-risk paths
-Source: #15 S2
+Source: #35 S5
 
 #### Scenario: Connection code changes
-- WHEN a diff touches `dongleless/connect.py`, `dongleless/ports.py`, `installer/` or `.github/rulesets/`
+- WHEN a diff touches `src/connect.rs`, `src/cdp.rs`, `src/win32.rs`, `installer/`, `.github/workflows/` or `.github/rulesets/`
 - THEN it is assessed as high tier
 
 ### Requirement: Texts and README coupling
-Source: #15 S3
+Source: #35 S3
 
 #### Scenario: README planned after the texts
-- WHEN a plan puts the `README.md` ticket in a later wave than the `dongleless/texts.py` ticket
+- WHEN a plan puts the `README.md` ticket in a later wave than the `locales/en/tray.ftl` ticket
 - THEN `emet validate` fails
 
 ### Requirement: Release after a spec
@@ -40,13 +40,6 @@ Source: #15 S6
 - WHEN tickets carry `Priority:` labels
 - THEN they are dispatched from Critical down to Low
 
-### Requirement: Required commands
-Source: #15 S7
-
-#### Scenario: uv missing
-- WHEN `uv` or `uvx` is missing from PATH
-- THEN `emet preflight` fails and names it
-
 ### Requirement: Codebase map
 Source: #15 S8
 
@@ -62,11 +55,11 @@ Source: #15 S9
 - THEN its requirements are merged into `docs/specs/`
 
 ### Requirement: Verification suites
-Source: #15 S10
+Source: #35 S1
 
 #### Scenario: Worker finishes
 - WHEN `emet verify` runs
-- THEN it runs the pytest suite, and the integration branch also runs ruff
+- THEN it runs `cargo test`, `clippy` and `fmt --check`
 
 ### Requirement: Ticket commit reference
 Source: #15 S11
@@ -88,3 +81,10 @@ Source: #15 S13
 #### Scenario: Reading the agent docs
 - WHEN a reader opens `docs/agents/`
 - THEN the settings and the reason for each are described
+
+### Requirement: Build commands are required
+Source: #35 S1
+
+#### Scenario: cargo missing
+- WHEN `gh` or `cargo` is missing from PATH
+- THEN `emet preflight` fails and names it

@@ -1,21 +1,18 @@
 ; Dongleless installer. Needs Inno Setup 7 (installed by fetch-innosetup.ps1).
-; Built by .github/workflows/build.yml after PyInstaller.
+; Built by .github/workflows/build.yml after `cargo build --release`.
 ; Signing is opt-in: pass /DSignToolName=<name> and /S<name>=<command> to ISCC.
 
 #define AppName "Dongleless"
 #define AppExe "Dongleless.exe"
 #ifndef AppVersion
-  #define AppVersion "0.0.0"
+#define AppVersion "0.4.0"
 #endif
-#ifndef ProgramDir
-  #define ProgramDir "..\dist\Dongleless"
+#ifndef ProgramExe
+#define ProgramExe "..\target\x86_64-pc-windows-msvc\release\Dongleless.exe"
 #endif
 #define Com0comFolder "{commonpf64}\com0com"
 #define StateKey "Software\Dongleless"
 #define ConnectExe "Lovense_Connect.exe"
-#ifndef LicensesDir
-  #define LicensesDir "..\build\licenses"
-#endif
 
 [Setup]
 AppId={{6C1E0A4B-5F0E-4C59-9E7A-3D1D2F8A7C10}
@@ -48,14 +45,15 @@ SignedUninstaller=yes
 #include "messages.iss"
 
 [Files]
-Source: "{#ProgramDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#LicensesDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "{#ProgramExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\com0com"
 Type: files; Name: "{app}\licenses\pyserial.txt"
+Type: filesandordirs; Name: "{app}\licenses"
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

@@ -28,7 +28,7 @@ jobs:
   installer:
     name: Build the installer
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:
@@ -38,14 +38,33 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
+      - name: Set up the Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-msvc --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install cargo-audit and cargo-about
+        shell: pwsh
+        run: |
+          cargo install --locked cargo-audit@0.23.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install --locked cargo-about@0.9.3 --features cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint with clippy
+        run: cargo clippy --workspace --locked -- -D warnings
 
       - name: Run tests
-        run: |
-          uv run --with pytest pytest -q
-          uvx ruff check .
+        run: cargo test --workspace --locked
+
+      - name: Audit the dependencies
+        run: cargo audit
 
       - name: Choose version
         id: version
@@ -54,66 +73,35 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          $crate = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
           if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME.StartsWith('v')) {
             $version = $env:REF_NAME.Substring(1)
+            if ($version -ne $crate) { throw "Tag version '$version' differs from Cargo.toml version '$crate'" }
           } else {
-            $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+            $version = $crate
           }
           if ($version -notmatch '^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$') {
             throw "Version '$version' is not a release version"
           }
           "value=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Build the program
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Fail a program above 6 MiB
+        run: cargo run --locked -p xtask -- size-gate target/x86_64-pc-windows-msvc/release/Dongleless.exe
+
+      - name: Check the license texts
+        shell: pwsh
+        run: |
+          cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- THIRD_PARTY_NOTICES.md
+          if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.md is stale: run cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md' }
+
       - name: Fetch, verify and install Inno Setup 7
         shell: pwsh
         run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
-
-      - name: Create the build environment
-        shell: pwsh
-        run: |
-          uv venv build/venv --python 3.12
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv pip install --python build/venv/Scripts/python.exe pyinstaller
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build the program with PyInstaller
-        shell: pwsh
-        run: >
-          ./build/venv/Scripts/pyinstaller.exe --noconfirm --clean --windowed --onedir
-          --name Dongleless --noupx
-          --paths "$env:GITHUB_WORKSPACE"
-          --add-data "$env:GITHUB_WORKSPACE/locales;locales"
-          --exclude-module asyncio
-          --exclude-module bz2
-          --exclude-module concurrent
-          --exclude-module decimal
-          --exclude-module doctest
-          --exclude-module lzma
-          --exclude-module multiprocessing
-          --exclude-module pdb
-          --exclude-module pydoc
-          --exclude-module pydoc_data
-          --exclude-module sqlite3
-          --exclude-module ssl
-          --exclude-module tkinter
-          --exclude-module unittest
-          --exclude-module xml
-          --exclude-module xmlrpc
-          --distpath dist --workpath build/pyinstaller --specpath build
-          installer/launcher.py
-
-      # An unknown command changes nothing and exits 2. A frozen build
-      # with a missing module shows an error window instead and never exits.
-      - name: Start the frozen program
-        shell: pwsh
-        run: |
-          $program = Start-Process dist/Dongleless/Dongleless.exe -ArgumentList not-a-command -PassThru
-          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
-          if ($program.ExitCode -ne 2) { throw "Dongleless.exe exited with $($program.ExitCode)" }
-
-      - name: Collect license texts
-        shell: pwsh
-        run: ./build/venv/Scripts/python.exe installer/collect_licenses.py build/licenses
 
       - name: Build the installer with Inno Setup
         shell: pwsh
@@ -123,9 +111,28 @@ jobs:
           & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer/dongleless.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Installs the build, then runs the installed Dongleless.exe --version, which must print the
+      # release version. It is a windowed program, so its output goes through a file.
+      - name: Install and run the installed program
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $setup = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "The installer exited with $($setup.ExitCode)" }
+          $output = Join-Path $env:RUNNER_TEMP 'version.txt'
+          $program = Start-Process "$env:ProgramFiles\Dongleless\Dongleless.exe" -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
+          # Without an open handle, ExitCode stays empty for a process that exits at once.
+          $null = $program.Handle
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 0) { throw "Dongleless.exe exited with $($program.ExitCode)" }
+          $printed = (Get-Content -Raw $output).Trim()
+          Write-Output $printed
+          if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: build/venv
+          path: .
           format: spdx-json
           output-file: dist/dongleless-${{ steps.version.outputs.value }}.spdx.json
           upload-artifact: false
@@ -137,12 +144,12 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
           $installer = (Get-Item "dist/Dongleless-Setup-$env:APP_VERSION.exe").Length
-          $program = (Get-ChildItem dist/Dongleless -Recurse -File | Measure-Object -Property Length -Sum).Sum
+          $program = (Get-Item target/x86_64-pc-windows-msvc/release/Dongleless.exe).Length
           $rows = @(
             '## Sizes', '',
             '| File | Bytes | MiB |', '| --- | ---: | ---: |',
             ('| Dongleless-Setup-{0}.exe | {1} | {2:N1} |' -f $env:APP_VERSION, $installer, ($installer / 1MB)),
-            ('| dist/Dongleless (unpacked) | {0} | {1:N1} |' -f $program, ($program / 1MB))
+            ('| Dongleless.exe | {0} | {1:N2} |' -f $program, ($program / 1MB))
           )
           $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
@@ -211,7 +218,7 @@ jobs:
           sha256sum -c SHA256SUMS --ignore-missing
           \`\`\`
 
-          \`dongleless-$VERSION.spdx.json\` is the SPDX software bill of materials of the build environment.
+          \`dongleless-$VERSION.spdx.json\` is the SPDX software bill of materials of the source tree and its locked crates.
           NOTES
           if [ "$VISIBILITY" = "public" ]; then
             cat >> "$NOTES_FILE" <<NOTES

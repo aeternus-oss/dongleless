@@ -32,12 +32,12 @@ with the reason the coordinator generated for it (`emet lock-reason`) —
 that's built into `/emet` itself, identical in every repo, and nothing
 below needs to restate it.
 
-No bootstrap: scripts declare dependencies inline (PEP 723) and `uv` resolves them.
+No bootstrap: Cargo fetches the crates pinned in `Cargo.lock` on the first build.
 
 ## Preflight
 
-`preflight.requiredCommands` is `gh`, `uv`, `uvx` and `cargo`. The tracker needs `gh`,
-and both test and lint commands need `uv`/`uvx`, so a missing one stops the
+`preflight.requiredCommands` is `gh` and `cargo`. The tracker needs `gh`,
+and the test and lint commands need `cargo`, so a missing one stops the
 run before any worker is dispatched.
 
 ## Self-check
@@ -45,19 +45,19 @@ run before any worker is dispatched.
 Commands a worker runs before considering its own change done: see
 `commands.selfCheck` in `emet.config.json`.
 
-Tests use fakes; nothing needs Windows or Bluetooth. During the Rust rewrite
-(spec 35) the suites are guarded `sh -c` commands: pytest and ruff run while
-`dongleless/` exists, and `cargo test`, `clippy` and `fmt --check` run once
-`Cargo.toml` exists, so every wave verifies both halves. The last ticket of the
-spec drops the Python half and `uv`/`uvx` from the preflight.
+Tests use fakes; nothing needs Windows or Bluetooth. Every suite is one
+`sh -c` command: `cargo test --workspace`, then `cargo clippy --workspace --
+-D warnings`, then `cargo fmt --check`. The tests that run the unlock
+expression in a fake page need `node` and pass without running it when
+`node` is missing.
 
 ## Gates and budgets
 
 `emet verify <ticket>` runs `commands.workerScopedSuite` itself after each
 worker. A worker that reports green is not trusted on its word. Here the
-scoped suite is the whole pytest run, which is small enough to need no
+scoped suite is the whole Cargo workspace, which is small enough to need no
 narrower scope. After a wave's branches are merged, `commands.fullSuite`
-(pytest, then ruff) runs once on the integration branch, and a red result
+(the same three commands) runs once on the integration branch, and a red result
 blocks the PR and `autoChain`.
 `emet gate` then makes the merge/chain decision, within the limits set in
 `budgets` (`workerAttempts`, `reviewRounds`, `stallNudgeCap`). Change those
@@ -74,14 +74,13 @@ shipped stays written down in the repo.
 
 - `models.reviewer.high` is `opus` at `high` effort: a high-tier review gets
   more effort than a medium one.
-- `review.highRiskPaths` sends changes to `installer/`, `dongleless/ports.py`,
-  `dongleless/connect.py` and `.github/rulesets/` to the high tier. These
-  install drivers, drive ports and the Bluetooth connection, or guard the
-  trunk, and the fake serial port in the tests cannot show every failure there.
-  `.github/rulesets/` does not exist yet; the entry covers it once added. The
-  Rust equivalents (`src/connect.rs`, `src/cdp.rs`, `src/win32.rs`) and
-  `.github/workflows/` are listed for the same reasons.
-- `validate.coupledSurfaces` pairs `dongleless/texts.py` with `README.md`:
+- `review.highRiskPaths` sends changes to `installer/`, `src/connect.rs`,
+  `src/cdp.rs`, `src/win32.rs`, `.github/workflows/` and `.github/rulesets/`
+  to the high tier. These remove the old driver, drive Connect through its
+  debugging port, call Windows directly, build the release, or guard the
+  trunk, and the fakes in the tests cannot show every failure there.
+  `.github/rulesets/` does not exist yet; the entry covers it once added.
+- `validate.coupledSurfaces` pairs `locales/en/tray.ftl` with `README.md`:
   the README quotes what the program says, so `emet validate` rejects a plan
   that puts the README in a later wave than the texts change. The same wave,
   or the README first, passes.

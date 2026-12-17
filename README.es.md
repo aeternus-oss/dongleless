@@ -83,7 +83,7 @@ Dongleless se instala en `C:\Program Files\Dongleless`. Además de iniciar el ic
 
 ## Comprobar la descarga
 
-Cada release incluye `SHA256SUMS`, las sumas SHA-256 del instalador y de `dongleless-<versión>.spdx.json`, la lista de materiales de software (SBOM) SPDX del entorno de compilación. Comprueba siempre el instalador con ese archivo antes de ejecutarlo. En PowerShell, en la carpeta donde guardaste los dos archivos:
+Cada release incluye `SHA256SUMS`, las sumas SHA-256 del instalador y de `dongleless-<versión>.spdx.json`, la lista de materiales de software (SBOM) SPDX del código fuente y sus crates de Rust fijados. Comprueba siempre el instalador con ese archivo antes de ejecutarlo. En PowerShell, en la carpeta donde guardaste los dos archivos:
 
 ```powershell
 (Get-FileHash .\Dongleless-Setup-<versión>.exe -Algorithm SHA256).Hash
@@ -116,21 +116,31 @@ Dongleless se publica bajo la [Licencia MIT](LICENSE). Consulta [THIRD_PARTY_NOT
 
 ## Para desarrolladores
 
-El programa está en `dongleless/`; `python -m dongleless` inicia el programa del icono y `python -m dongleless inspect-connect` escribe el informe de inspección descrito en [Comandos](#comandos). El script del instalador es `installer/dongleless.iss`; `.github/workflows/build.yml` lo compila en un runner de Windows con PyInstaller e Inno Setup, en las pull requests (como artefacto) y en las etiquetas `v*` (como recurso de la release).
+Dongleless es un único programa en Rust, `Dongleless.exe`, con su código en `src/`. `cargo build --release --target x86_64-pc-windows-msvc` lo compila; sin comando inicia el programa del icono, `inspect-connect` escribe el informe de inspección descrito en [Comandos](#comandos) y `--version` muestra su versión. El script del instalador es `installer/dongleless.iss`; `.github/workflows/build.yml` compila el programa y el instalador en un runner de Windows con Cargo e Inno Setup, en las pull requests (como artefacto) y en las etiquetas `v*` (como recurso de la release). La compilación falla si `Dongleless.exe` pesa más de 6 MiB.
+
+Las pruebas usan simulaciones, así que también se ejecutan en Linux; las pruebas que ejecutan el desbloqueo en una página simulada de Connect necesitan además `node`, y pasan sin ejecutarlo si `node` no está instalado. Antes de una pull request, ejecuta:
 
 ```
-uv run --with pytest pytest -q
-uvx ruff check .
+cargo test --workspace
+cargo clippy --workspace -- -D warnings
+cargo fmt --check
+cargo audit
+```
+
+Las tareas de compilación están en el crate `xtask`: `cargo run -p xtask -- messages` y `cargo run -p xtask -- size-gate <archivo>`. `THIRD_PARTY_NOTICES.md` lo genera [cargo-about](https://github.com/EmbarkStudios/cargo-about) a partir de `about.toml` y `about.hbs`; después de cambiar una dependencia, regéneralo y confírmalo, porque la compilación falla mientras esté desactualizado:
+
+```
+cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md
 ```
 
 ### Traducciones
 
 Cada idioma tiene una carpeta en `locales/` con el nombre de su etiqueta (`en`, `pt-BR`, `zh-Hans`, ...) y dos archivos [Fluent](https://projectfluent.org/): `tray.ftl` para el icono e `installer.ftl` para los mensajes propios del instalador. El inglés es la referencia: cada archivo tiene las mismas claves y los mismos marcadores (`{ $code }`, `{ $log }`) que `en`, los textos del icono caben en 127 caracteres, y en `installer.ftl` `\n` empieza una línea nueva. Los archivos traducidos automáticamente empiezan con `# Machine-translated. Corrections welcome.` Las pruebas comprueban todo esto.
 
-El instalador no lee los archivos `.ftl` por sí mismo: `installer/generate_messages.py` los escribe en `installer/messages.iss`, que `installer/dongleless.iss` incluye. Después de cambiar un `installer.ftl`, regenéralo y confirma los dos; las pruebas fallan mientras esté desactualizado:
+El programa incluye los archivos `tray.ftl` al compilarse. El instalador no lee los archivos `.ftl` por sí mismo: la tarea `messages` los escribe en `installer/messages.iss`, que `installer/dongleless.iss` incluye. Después de cambiar un `installer.ftl`, regenéralo y confirma los dos; las pruebas fallan mientras esté desactualizado:
 
 ```
-uv run installer/generate_messages.py
+cargo run -p xtask -- messages
 ```
 
-En el instalador solo entran los idiomas con traducción oficial de Inno Setup 7, listados en `OFFICIAL_INNO_LANGUAGES` en ese script.
+En el instalador solo entran los idiomas con traducción oficial de Inno Setup 7, listados en `OFFICIAL_INNO_LANGUAGES` en `xtask/src/messages.rs`.

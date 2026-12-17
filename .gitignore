@@ -3,6 +3,6 @@
 .emet/*
 !.emet/tickets/
 
-# probe logs and Python caches
+# probe logs
 *.log
-__pycache__/
+/target/

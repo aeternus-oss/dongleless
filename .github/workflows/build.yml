@@ -101,107 +101,60 @@ jobs:
           git diff --exit-code -- THIRD_PARTY_NOTICES.md
           if ($LASTEXITCODE -ne 0) { throw 'THIRD_PARTY_NOTICES.md is stale: run cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md' }
 
-      - name: Install vpk
+      - name: Fetch, verify and install Inno Setup 7
         shell: pwsh
-        run: |
-          dotnet tool install vpk --version 1.3.39-g8d2844f --tool-path "$env:RUNNER_TEMP\vpk"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "$env:RUNNER_TEMP\vpk" >> $env:GITHUB_PATH
+        run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
 
-      # The first Velopack release has no earlier one to build a delta from, and a rebuild of a
-      # released version must not download itself.
-      - name: Download the earlier Velopack release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $earlier = $releases | Where-Object {
-            -not $_.draft -and -not $_.prerelease -and ($_.assets.name -contains 'releases.win.json')
-          } | Select-Object -First 1
-          if ($null -eq $earlier -or $earlier.tag_name -eq "v$env:APP_VERSION") {
-            Write-Output 'No earlier Velopack release to build a delta from'
-            exit 0
-          }
-          Write-Output "Downloading $($earlier.tag_name)"
-          vpk download github --repoUrl "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY" --channel win --token $env:GH_TOKEN --outputDir "$env:RUNNER_TEMP\releases"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      # The package holds the program and its license texts; Velopack's setup puts it per user in
-      # %LOCALAPPDATA%\Dongleless without asking for administrator rights.
-      - name: Pack the setup with Velopack
+      # The setup holds the program and its license texts and installs them per user in
+      # %LOCALAPPDATA%\Programs\Dongleless without asking for administrator rights.
+      - name: Build the setup with Inno Setup
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $package = Join-Path $env:RUNNER_TEMP 'package'
-          New-Item -ItemType Directory -Force -Path $package | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/Dongleless.exe (Join-Path $package 'Dongleless.exe')
-          Copy-Item LICENSE (Join-Path $package 'LICENSE.txt')
-          Copy-Item THIRD_PARTY_NOTICES.md (Join-Path $package 'THIRD_PARTY_NOTICES.txt')
-          vpk pack --packId Dongleless --packTitle Dongleless --packVersion $env:APP_VERSION --packDir $package --mainExe Dongleless.exe --channel win --shortcuts StartMenuRoot --noPortable --outputDir "$env:RUNNER_TEMP\releases"
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" installer/dongleless.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe")) { throw 'ISCC did not write the setup' }
 
-      # vpk pack lists every downloaded release in releases.win.json and RELEASES. Each GitHub
-      # release carries only its own version, as Velopack's own GitHub upload does.
-      - name: Stage the release assets
+      # Installs the setup silently as the runner's user, as an update from the tray does, and
+      # checks the files, the shortcuts and the sign-in entry. The silent setup starts the tray,
+      # which keeps running without Lovense Connect. The installed Dongleless.exe --version must
+      # print the release version; it is a windowed program, so its output goes through a file.
+      # Then the uninstaller must quit the tray, remove the program, its shortcuts and its
+      # sign-in entry, and keep the data folder %LOCALAPPDATA%\Dongleless.
+      - name: Install, run and uninstall the setup
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $releases = Join-Path $env:RUNNER_TEMP 'releases'
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $feed = Get-Content -Raw (Join-Path $releases 'releases.win.json') | ConvertFrom-Json
-          $feed.Assets = @($feed.Assets | Where-Object { $_.Version -eq $env:APP_VERSION })
-          if ($feed.Assets.Count -eq 0) { throw "releases.win.json has no asset for $env:APP_VERSION" }
-          $feed | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8NoBOM dist/releases.win.json
-          foreach ($asset in $feed.Assets) { Copy-Item (Join-Path $releases $asset.FileName) dist/ }
-          $names = @($feed.Assets.FileName)
-          Get-Content (Join-Path $releases 'RELEASES') | Where-Object { $names -contains ($_ -split ' ')[1] } | Set-Content -Encoding utf8NoBOM dist/RELEASES
-          foreach ($name in 'assets.win.json', 'Dongleless-win-Setup.exe') {
-            $path = Join-Path $releases $name
-            if (-not (Test-Path $path)) { throw "vpk pack did not write $name" }
-            Copy-Item $path dist/
-          }
-          Get-ChildItem dist | Format-Table Name, Length
-
-      # Installs the setup as the runner's user, then checks what starts Dongleless at sign-in:
-      # the HKCU Run value the install hook writes must name the stub Velopack puts in the
-      # install folder, and the stub must start the tray. Without Lovense Connect the tray keeps
-      # running and waits for it, so it is stopped here. Last, the installed Dongleless.exe
-      # --version must print the release version; it is a windowed program, so its output goes
-      # through a file.
-      - name: Install and run the installed program
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          # Start-Process -Wait would also wait for any process the setup leaves running.
-          $setup = Start-Process dist/Dongleless-win-Setup.exe -ArgumentList '--silent' -PassThru
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $setupLog = Join-Path $env:RUNNER_TEMP 'setup.log'
+          # Start-Process -Wait would also wait for the tray the setup starts.
+          $setup = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList ($quiet + @('/SP-', "/LOG=`"$setupLog`"")) -PassThru
           $null = $setup.Handle
           if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The setup did not exit' }
-          if ($setup.ExitCode -ne 0) { throw "The setup exited with $($setup.ExitCode)" }
-          $stub = Join-Path $env:LOCALAPPDATA 'Dongleless\Dongleless.exe'
-          $installed = Join-Path $env:LOCALAPPDATA 'Dongleless\current\Dongleless.exe'
-          foreach ($path in $stub, $installed, (Join-Path $env:LOCALAPPDATA 'Dongleless\current\LICENSE.txt')) {
+          if ($setup.ExitCode -ne 0) { Get-Content $setupLog -Tail 40; throw "The setup exited with $($setup.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Dongleless'
+          $installed = Join-Path $folder 'Dongleless.exe'
+          foreach ($path in $installed, (Join-Path $folder 'LICENSE.txt'), (Join-Path $folder 'THIRD_PARTY_NOTICES.txt')) {
             if (-not (Test-Path $path)) { throw "$path is missing" }
           }
-          $entry = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Dongleless
+          $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dongleless.lnk'
+          $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Dongleless.lnk'
+          foreach ($shortcut in $startMenu, $desktop) {
+            if (-not (Test-Path $shortcut)) { throw "$shortcut is missing" }
+          }
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entry = Get-ItemPropertyValue -Path $runKey -Name Dongleless
           Write-Output "Sign-in entry: $entry"
-          if ($entry -ne ('"' + $stub + '"')) { throw "The sign-in entry does not start $stub" }
-          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dongleless.lnk'
-          if (-not (Test-Path $shortcut)) { throw "$shortcut is missing" }
-          Start-Process $stub
+          if ($entry -ne ('"' + $installed + '"')) { throw "The sign-in entry does not start $installed" }
           $tray = $null
           foreach ($attempt in 1..30) {
             $tray = Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed }
             if ($tray) { break }
             Start-Sleep -Seconds 1
           }
-          if (-not $tray) { throw "The stub did not start $installed within 30 seconds" }
-          Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $tray) { throw "The silent setup did not start $installed within 30 seconds" }
           $output = Join-Path $env:RUNNER_TEMP 'version.txt'
           $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
           # Without an open handle, ExitCode stays empty for a process that exits at once.
@@ -211,6 +164,44 @@ jobs:
           $printed = (Get-Content -Raw $output).Trim()
           Write-Output $printed
           if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+          $data = Join-Path $env:LOCALAPPDATA 'Dongleless'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $marker = Join-Path $data 'kept-by-uninstall.txt'
+          Set-Content -Path $marker -Value 'The uninstaller keeps the data folder.'
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1'
+          $uninstaller = (Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString).Trim('"')
+          $uninstallLog = Join-Path $env:RUNNER_TEMP 'uninstall.log'
+          $uninstall = Start-Process $uninstaller -ArgumentList ($quiet + @("/LOG=`"$uninstallLog`"")) -PassThru
+          $null = $uninstall.Handle
+          if (-not $uninstall.WaitForExit(300000)) { $uninstall.Kill(); throw 'The uninstaller did not exit' }
+          if ($uninstall.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 40; throw "The uninstaller exited with $($uninstall.ExitCode)" }
+          foreach ($attempt in 1..60) {
+            if (-not (Test-Path $uninstallKey)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
+          if (Get-Process -Name Dongleless -ErrorAction SilentlyContinue) { throw 'The uninstaller left Dongleless running' }
+          foreach ($path in $installed, $startMenu, $desktop) {
+            if (Test-Path $path) { throw "The uninstaller left $path" }
+          }
+          if ($null -ne (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).Dongleless) { throw 'The uninstaller left the sign-in entry' }
+          if (-not (Test-Path $marker)) { throw "The uninstaller removed the data folder $data" }
+
+      # A release setup is always signed: a tag without the signing secret fails here. The
+      # trusted comment binds the version, and the key must be the one the program embeds.
+      - name: Sign the setup with minisign
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:MINISIGN_KEY)) { throw 'The MINISIGN_KEY secret is missing: a release setup must be signed' }
+          cargo run --locked -p xtask -- sign-setup "dist/Dongleless-Setup-$env:APP_VERSION.exe" $env:APP_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe.minisig")) { throw 'The signature was not written' }
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -222,13 +213,15 @@ jobs:
 
       - name: Write the sizes to the job summary
         shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          $setup = (Get-Item dist/Dongleless-win-Setup.exe).Length
+          $setup = (Get-Item "dist/Dongleless-Setup-$env:APP_VERSION.exe").Length
           $program = (Get-Item target/x86_64-pc-windows-msvc/release/Dongleless.exe).Length
           $rows = @(
             '## Sizes', '',
             '| File | Bytes | MiB |', '| --- | ---: | ---: |',
-            ('| Dongleless-win-Setup.exe | {0} | {1:N1} |' -f $setup, ($setup / 1MB)),
+            ('| Dongleless-Setup-{0}.exe | {1} | {2:N1} |' -f $env:APP_VERSION, $setup, ($setup / 1MB)),
             ('| Dongleless.exe | {0} | {1:N2} |' -f $program, ($program / 1MB))
           )
           $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -262,14 +255,16 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           cd "$ASSETS_DIR"
-          for file in Dongleless-win-Setup.exe releases.win.json assets.win.json RELEASES \
-            "Dongleless-$VERSION-full.nupkg" "dongleless-$VERSION.spdx.json"; do
+          setup="Dongleless-Setup-$VERSION.exe"
+          signature="$setup.minisig"
+          sbom="dongleless-$VERSION.spdx.json"
+          for file in "$setup" "$signature" "$sbom"; do
             if [ ! -f "$file" ]; then
               echo "::error::$file is missing from the build artifact"
               exit 1
             fi
           done
-          sha256sum -- * > SHA256SUMS
+          sha256sum -- "$setup" "$signature" "$sbom" > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
@@ -286,11 +281,11 @@ jobs:
           VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
           cat > "$NOTES_FILE" <<NOTES
-          Download \`Dongleless-win-Setup.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu.
+          Download \`Dongleless-Setup-$VERSION.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu.
 
-          If you have Dongleless 0.4 or earlier, uninstall it once in **Settings > Apps > Installed apps** before you install this version.
+          If you have Dongleless 0.4 or earlier in C:\\Program Files\\Dongleless, the setup runs its uninstaller first.
 
-          The \`.nupkg\` packages, \`releases.win.json\`, \`assets.win.json\` and \`RELEASES\` are the update files the program reads.
+          \`Dongleless-Setup-$VERSION.exe.minisig\` is the minisign signature an installed Dongleless checks before it runs an update.
 
           ## Verify the download
 
@@ -308,7 +303,7 @@ jobs:
           Then check the build provenance attestation:
 
           \`\`\`sh
-          gh attestation verify Dongleless-win-Setup.exe --repo aeternus-oss/dongleless
+          gh attestation verify Dongleless-Setup-$VERSION.exe --repo aeternus-oss/dongleless
           \`\`\`
           NOTES
           fi
@@ -321,6 +316,10 @@ jobs:
           ASSETS_DIR: ${{ runner.temp }}/assets
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
-          gh release create "$REF_NAME" "$ASSETS_DIR"/* \
+          gh release create "$REF_NAME" \
+            "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" \
+            "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe.minisig" \
+            "$ASSETS_DIR/SHA256SUMS" \
+            "$ASSETS_DIR/dongleless-$VERSION.spdx.json" \
             --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
             --notes-file "$NOTES_FILE" --verify-tag

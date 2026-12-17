@@ -1,2 +1,5 @@
 # Tests compare file contents with "\n" line ends, so Windows checkouts keep them.
 * text=auto eol=lf
+
+# Third-party translation vendored byte for byte, CRLF and code page 1250 included.
+installer/Languages/*.isl -text

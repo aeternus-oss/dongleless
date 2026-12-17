@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use dongleless::cdp::{CdpDebugger, Debugger, DebuggerError};
 use dongleless::connect::{
-    ConnectController, ConnectProcess, ConnectProcesses, State, WindowsConnectProcesses,
-    DONGLE_IDENTITY, READ_TOY_STATE, REPAIR_BLUETOOTH, SWITCH_TO_BLUETOOTH, UNLOCK_DONGLE_UI,
+    ConnectController, ConnectProcess, ConnectProcesses, DONGLE_IDENTITY, READ_TOY_STATE,
+    REPAIR_BLUETOOTH, SWITCH_TO_BLUETOOTH, State, UNLOCK_DONGLE_UI, WindowsConnectProcesses,
 };
 use dongleless::win32::{ProcessInfo, ProcessSystem};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tungstenite::Message;
 
 // Verbatim from the driverless spec.
@@ -1002,9 +1002,11 @@ fn an_expression_the_page_rejects_is_a_debugger_error() {
         "exceptionDetails": {"text": "Uncaught"},
     }));
 
-    assert!(CdpDebugger
-        .evaluate(port, "/devtools/page/main", "boom")
-        .is_err());
+    assert!(
+        CdpDebugger
+            .evaluate(port, "/devtools/page/main", "boom")
+            .is_err()
+    );
 }
 
 #[test]
@@ -1013,7 +1015,9 @@ fn a_port_nobody_listens_on_is_a_debugger_error() {
     let port = 0;
 
     assert!(CdpDebugger.pages(port).is_err());
-    assert!(CdpDebugger
-        .evaluate(port, "/devtools/page/main", "1")
-        .is_err());
+    assert!(
+        CdpDebugger
+            .evaluate(port, "/devtools/page/main", "1")
+            .is_err()
+    );
 }

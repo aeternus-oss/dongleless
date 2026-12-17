@@ -21,17 +21,14 @@ Dongleless is MIT licensed (see `LICENSE`). `Dongleless.exe` is built from the R
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 | https://github.com/yaahc/displaydoc |
 | fluent-bundle | 0.16.0 | Apache-2.0 OR MIT | https://github.com/projectfluent/fluent-rs |
 | fluent-langneg | 0.13.1 | Apache-2.0 OR MIT | https://github.com/projectfluent/fluent-langneg-rs |
-| fluent-langneg | 0.14.2 | Apache-2.0 OR MIT | https://github.com/projectfluent/fluent-langneg-rs |
 | fluent-syntax | 0.12.0 | Apache-2.0 OR MIT | https://github.com/projectfluent/fluent-rs |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | http | 1.6.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hybrid-array |
-| icu_locid | 1.5.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | intl-memoizer | 0.5.3 | Apache-2.0 OR MIT | https://github.com/projectfluent/fluent-rs |
 | intl_pluralrules | 7.0.2 | Apache-2.0 OR MIT | https://github.com/zbraniecki/pluralrules |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
-| litemap | 0.7.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | log | 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
 | minisign-verify | 0.3.2 | MIT | https://github.com/jedisct1/rust-minisign-verify |
@@ -54,7 +51,6 @@ Dongleless is MIT licensed (see `LICENSE`). `Dongleless.exe` is built from the R
 | syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
-| tinystr | 0.7.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | tinystr | 0.8.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | tungstenite | 0.30.0 | MIT OR Apache-2.0 | https://github.com/snapview/tungstenite-rs |
 | type-map | 0.5.1 | MIT OR Apache-2.0 | https://github.com/kardeiz/type-map |
@@ -67,7 +63,6 @@ Dongleless is MIT licensed (see `LICENSE`). `Dongleless.exe` is built from the R
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 | https://github.com/algesten/utf8-zero |
 | windows-link | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
-| writeable | 0.5.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
@@ -1184,7 +1179,6 @@ SOFTWARE.
 Used by:
 
 - fluent-langneg 0.13.1
-- fluent-langneg 0.14.2
 - intl_pluralrules 7.0.2
 - minisign-verify 0.3.2
 - type-map 0.5.1
@@ -1470,11 +1464,7 @@ authorization of the copyright holder.
 
 Used by:
 
-- icu_locid 1.5.0
-- litemap 0.7.5
-- tinystr 0.7.6
 - tinystr 0.8.5
-- writeable 0.5.5
 
 ```
 UNICODE LICENSE V3

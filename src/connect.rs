@@ -194,7 +194,7 @@ impl<S: ProcessSystem> ConnectProcesses for WindowsConnectProcesses<S> {
                     return Err(io::Error::new(
                         error.kind(),
                         format!("Cannot close Connect process {pid}: {error}"),
-                    ))
+                    ));
                 }
             }
         }

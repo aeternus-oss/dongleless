@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use dongleless::cdp::{Debugger, DebuggerError};
 use dongleless::connect::{ConnectProcess, ConnectProcesses};
 use dongleless::inspect;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn install_connect(local_app_data: &Path, executable: &[u8]) -> PathBuf {

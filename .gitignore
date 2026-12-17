@@ -6,3 +6,11 @@
 # probe logs
 *.log
 /target/
+
+# Python and Inno Setup leftovers
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+dist/
+/dongleless/

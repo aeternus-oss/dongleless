@@ -5,10 +5,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::cdp::{CdpDebugger, Debugger};
-use crate::connect::{ConnectProcesses, CONNECT_IMAGE_NAME};
+use crate::connect::{CONNECT_IMAGE_NAME, ConnectProcesses};
 
 const REPORT_NAME: &str = "connect-inspection.json";
 const FUSE_SENTINEL: &[u8] = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
@@ -127,14 +127,14 @@ fn write_report(path: &Path, report: &str) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn platform_processes(folder: &Path) -> impl ConnectProcesses {
+fn platform_processes(folder: &Path) -> impl ConnectProcesses + use<> {
     let local_app_data = folder.parent().and_then(Path::parent);
     crate::connect::WindowsConnectProcesses::new(local_app_data, crate::win32::system_processes())
 }
 
 /// Connect only runs on Windows, so elsewhere there is never a process to attach to.
 #[cfg(not(windows))]
-fn platform_processes(_folder: &Path) -> impl ConnectProcesses {
+fn platform_processes(_folder: &Path) -> impl ConnectProcesses + use<> {
     NoProcesses
 }
 

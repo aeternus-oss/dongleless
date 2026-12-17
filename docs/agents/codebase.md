@@ -21,9 +21,8 @@
 - `docs/` (14 files)
 - `emet.config.json`
 - `GLOSSARY.md`
-- `installer/` (3 files)
 - `LICENSE`
-- `locales/` (24 files)
+- `locales/` (12 files)
 - `README.es.md`
 - `README.md`
 - `src/` (10 files)
@@ -39,18 +38,16 @@
 
 - Test command: `cargo test`
 - `tests/` (8 test files)
-- `xtask/tests/` (4 test files)
+- `xtask/tests/` (5 test files)
 - `xtask/tests/support/` (1 test files)
 
 ## Hotspots
 
 - `README.md` (9 commits)
-- `installer/dongleless.iss` (7 commits)
 - `.github/workflows/build.yml` (6 commits)
 - `emet.config.json` (5 commits)
 - `THIRD_PARTY_NOTICES.md` (5 commits)
 - `.gitignore` (4 commits)
 - `docs/agents/emet.md` (4 commits)
 - `GLOSSARY.md` (4 commits)
-- `installer/messages.iss` (4 commits)
 - `README.es.md` (4 commits)

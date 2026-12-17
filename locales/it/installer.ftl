@@ -1,3 +1,0 @@
-# Machine-translated. Corrections welcome.
-PortSetupFailed = Dongleless non è riuscito a creare le sue porte virtuali (codice { $code }).\n\nRiavvia il PC ed esegui di nuovo questo programma di installazione. Se non riesce ancora, segnala il problema e allega questo file:\n{ $log }
-OldDriverRemovalFailed = Dongleless non è riuscito a rimuovere il driver com0com installato da una versione precedente (codice { $code }). Dongleless non ne ha più bisogno e l'installazione continua.\n\nDisinstallando Dongleless verrà fatto un nuovo tentativo. Per segnalare il problema, allega questo file:\n{ $log }

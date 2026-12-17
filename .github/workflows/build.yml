@@ -77,6 +77,8 @@ jobs:
           if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME.StartsWith('v')) {
             $version = $env:REF_NAME.Substring(1)
             if ($version -ne $crate) { throw "Tag version '$version' differs from Cargo.toml version '$crate'" }
+            # The update check offers stable releases only, so a prerelease tag is never released.
+            if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Tag '$env:REF_NAME' is a prerelease; only stable versions are released" }
           } else {
             $version = $crate
           }
@@ -137,6 +139,7 @@ jobs:
           $package = Join-Path $env:RUNNER_TEMP 'package'
           New-Item -ItemType Directory -Force -Path $package | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/Dongleless.exe (Join-Path $package 'Dongleless.exe')
+          Copy-Item LICENSE (Join-Path $package 'LICENSE.txt')
           Copy-Item THIRD_PARTY_NOTICES.md (Join-Path $package 'THIRD_PARTY_NOTICES.txt')
           vpk pack --packId Dongleless --packTitle Dongleless --packVersion $env:APP_VERSION --packDir $package --mainExe Dongleless.exe --channel win --shortcuts StartMenuRoot --noPortable --outputDir "$env:RUNNER_TEMP\releases"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -164,27 +167,41 @@ jobs:
           }
           Get-ChildItem dist | Format-Table Name, Length
 
-      # Installs the setup as the runner's user, checks the sign-in entry the install hook writes,
-      # then runs the installed Dongleless.exe --version, which must print the release version. It
-      # is a windowed program, so its output goes through a file.
+      # Installs the setup as the runner's user, then checks what starts Dongleless at sign-in:
+      # the HKCU Run value the install hook writes must name the stub Velopack puts in the
+      # install folder, and the stub must start the tray. Without Lovense Connect the tray keeps
+      # running and waits for it, so it is stopped here. Last, the installed Dongleless.exe
+      # --version must print the release version; it is a windowed program, so its output goes
+      # through a file.
       - name: Install and run the installed program
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.version.outputs.value }}
         run: |
-          # Start-Process -Wait would also wait for the tray the setup starts, which never exits.
+          # Start-Process -Wait would also wait for any process the setup leaves running.
           $setup = Start-Process dist/Dongleless-win-Setup.exe -ArgumentList '--silent' -PassThru
           $null = $setup.Handle
           if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The setup did not exit' }
           if ($setup.ExitCode -ne 0) { throw "The setup exited with $($setup.ExitCode)" }
           $stub = Join-Path $env:LOCALAPPDATA 'Dongleless\Dongleless.exe'
           $installed = Join-Path $env:LOCALAPPDATA 'Dongleless\current\Dongleless.exe'
-          if (-not (Test-Path $installed)) { throw "$installed is missing" }
+          foreach ($path in $stub, $installed, (Join-Path $env:LOCALAPPDATA 'Dongleless\current\LICENSE.txt')) {
+            if (-not (Test-Path $path)) { throw "$path is missing" }
+          }
           $entry = Get-ItemPropertyValue -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Dongleless
           Write-Output "Sign-in entry: $entry"
-          if ($entry -notlike "*$stub*") { throw "The sign-in entry does not start $stub" }
+          if ($entry -ne ('"' + $stub + '"')) { throw "The sign-in entry does not start $stub" }
           $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dongleless.lnk'
           if (-not (Test-Path $shortcut)) { throw "$shortcut is missing" }
+          Start-Process $stub
+          $tray = $null
+          foreach ($attempt in 1..30) {
+            $tray = Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed }
+            if ($tray) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $tray) { throw "The stub did not start $installed within 30 seconds" }
+          Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Stop-Process -Force
           $output = Join-Path $env:RUNNER_TEMP 'version.txt'
           $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
           # Without an open handle, ExitCode stays empty for a process that exits at once.
@@ -194,14 +211,6 @@ jobs:
           $printed = (Get-Content -Raw $output).Trim()
           Write-Output $printed
           if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
-          # The setup starts the tray once it has installed it.
-          $tray = $null
-          foreach ($attempt in 1..30) {
-            $tray = Get-Process -Name Dongleless -ErrorAction SilentlyContinue
-            if ($tray) { break }
-            Start-Sleep -Seconds 1
-          }
-          if ($tray) { $tray | Stop-Process -Force } else { Write-Output '::warning::The setup started no tray' }
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:

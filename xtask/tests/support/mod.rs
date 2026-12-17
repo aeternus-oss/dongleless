@@ -108,7 +108,7 @@ pub fn shipped_text_files() -> Vec<PathBuf> {
     files
 }
 
-fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) {
+pub fn collect_files(folder: &Path, files: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(folder)
         .unwrap_or_else(|error| panic!("cannot list {}: {error}", folder.display()));
     for entry in entries {

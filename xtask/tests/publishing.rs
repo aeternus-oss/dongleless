@@ -237,4 +237,5 @@ fn the_runbook_lists_the_human_steps_in_order() {
         from += found + step.len();
     }
     assert!(!runbook.contains('@'));
+    assert!(!runbook.contains("recreate-repo"));
 }

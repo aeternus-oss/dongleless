@@ -5,11 +5,14 @@
 //! [`apply_and_restart`]. The Velopack install and uninstall hooks add and remove the
 //! sign-in entry.
 
+use std::io;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 pub use semver::Version;
+
+use crate::connect::ConnectProcesses;
 
 /// The repository whose releases carry `releases.win.json`.
 pub const REPOSITORY: &str = "https://github.com/aeternus-oss/dongleless";
@@ -87,6 +90,20 @@ pub fn run_command(installed_program: &Path) -> Option<String> {
     Some(format!("\"{}\"", install_folder.join(name).display()))
 }
 
+/// Closes Connect when it still runs with a debugging port, as Quit would, and returns
+/// whether it did. Velopack ends this program before uninstalling it, so the tray never gets
+/// to close Connect itself. Closing waits at most [`crate::connect::CLOSE_TIMEOUT`].
+pub fn close_unlocked_connect(processes: &mut impl ConnectProcesses) -> io::Result<bool> {
+    let unlocked = processes
+        .running()?
+        .iter()
+        .any(|process| process.debugging_port.is_some());
+    if unlocked {
+        processes.close()?;
+    }
+    Ok(unlocked)
+}
+
 /// The releases of [`REPOSITORY`], read by Velopack from `releases.win.json`.
 pub struct GithubReleases {
     manager: velopack::UpdateManager,
@@ -160,7 +177,8 @@ pub fn with_install_hooks(app: velopack::VelopackApp<'_>) -> velopack::VelopackA
 
 #[cfg(windows)]
 mod hooks {
-    use super::{run_command, RUN_KEY, RUN_VALUE};
+    use super::{close_unlocked_connect, run_command, RUN_KEY, RUN_VALUE};
+    use crate::connect::WindowsConnectProcesses;
     use crate::win32::{registry, shell};
 
     pub fn installed() {
@@ -188,5 +206,12 @@ mod hooks {
             log::error!("Cannot remove the sign-in entry: {error}");
         }
         shell::close_tray();
+        let mut processes =
+            WindowsConnectProcesses::from_environment(crate::win32::system_processes());
+        match close_unlocked_connect(&mut processes) {
+            Ok(true) => log::info!("Closed Lovense Connect before uninstalling"),
+            Ok(false) => {}
+            Err(error) => log::error!("Cannot close Lovense Connect: {error}"),
+        }
     }
 }

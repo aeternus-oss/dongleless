@@ -29,7 +29,7 @@ fn dispatch(arguments: &[String]) -> i32 {
 }
 
 fn main() {
-    update::with_install_hooks(VelopackApp::build()).run();
+    update::with_install_hooks(VelopackApp::build().set_auto_apply_on_startup(false)).run();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(dispatch(&arguments));
 }

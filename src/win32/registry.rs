@@ -49,3 +49,82 @@ pub fn delete_user_value(key: &str, name: &str) -> io::Result<()> {
     }
     checked(status, "Cannot delete the registry value")
 }
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegDeleteKeyW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+        REG_VALUE_TYPE, RRF_RT_ANY,
+    };
+
+    use super::{delete_user_value, set_user_string, wide};
+
+    /// A key of its own under `HKEY_CURRENT_USER`, deleted when the test ends.
+    struct ScratchKey(String);
+
+    impl Drop for ScratchKey {
+        fn drop(&mut self) {
+            let key = wide(&self.0);
+            // SAFETY: the key name is NUL-terminated and outlives the call.
+            unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, key.as_ptr()) };
+        }
+    }
+
+    /// The type and text of a value, or the Windows error.
+    fn read(key: &str, name: &str) -> Result<(REG_VALUE_TYPE, String), u32> {
+        let (key, name) = (wide(key), wide(name));
+        let mut kind: REG_VALUE_TYPE = 0;
+        let mut data = vec![0u16; 1024];
+        let mut bytes = (data.len() * 2) as u32;
+        // SAFETY: the strings are NUL-terminated; `data` holds `bytes` writable bytes and
+        // `kind` and `bytes` are writable.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_ANY,
+                &mut kind,
+                data.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        let units = &data[..bytes as usize / 2];
+        let text = units.split(|&unit| unit == 0).next().unwrap_or_default();
+        Ok((kind, String::from_utf16_lossy(text)))
+    }
+
+    fn key_exists(key: &str) -> bool {
+        let key = wide(key);
+        let mut handle: HKEY = std::ptr::null_mut();
+        // SAFETY: the key name is NUL-terminated and `handle` is writable.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) };
+        if status == ERROR_SUCCESS {
+            // SAFETY: the handle was just opened and is closed once.
+            unsafe { windows_sys::Win32::System::Registry::RegCloseKey(handle) };
+        }
+        status != ERROR_FILE_NOT_FOUND
+    }
+
+    #[test]
+    fn a_run_value_is_written_as_text_and_deleted_twice_without_traces() {
+        let key = format!(r"Software\Dongleless-registry-test-{}", std::process::id());
+        let scratch = ScratchKey(key.clone());
+        let command = r#""C:\Users\someone\AppData\Local\Dongleless\Dongleless.exe""#;
+
+        set_user_string(&key, "Dongleless", command).unwrap();
+        assert_eq!(read(&key, "Dongleless"), Ok((REG_SZ, command.to_owned())));
+
+        delete_user_value(&key, "Dongleless").unwrap();
+        delete_user_value(&key, "Dongleless").unwrap();
+        assert_eq!(read(&key, "Dongleless"), Err(ERROR_FILE_NOT_FOUND));
+
+        drop(scratch);
+        assert!(!key_exists(&key));
+    }
+}

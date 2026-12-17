@@ -3,9 +3,10 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use dongleless::connect::{ConnectProcess, ConnectProcesses};
 use dongleless::update::{
-    run_command, watch, Checker, ReleaseSource, Version, CHECK_INTERVAL, REPOSITORY, RUN_KEY,
-    RUN_VALUE,
+    close_unlocked_connect, run_command, watch, Checker, ReleaseSource, Version, CHECK_INTERVAL,
+    REPOSITORY, RUN_KEY, RUN_VALUE,
 };
 
 /// A release source that answers from a script and counts what it is asked.
@@ -180,4 +181,94 @@ fn velopack_runs_first_in_main() {
     assert!(first.contains("VelopackApp::build()"), "{first}");
     let statement = body.split_once(';').unwrap().0;
     assert!(statement.trim_end().ends_with(".run()"), "{statement}");
+}
+
+/// Connect's processes as the uninstall hook finds them.
+struct FakeConnect {
+    running: Result<Vec<ConnectProcess>, ()>,
+    closes: usize,
+    close_fails: bool,
+}
+
+impl FakeConnect {
+    fn with(running: Vec<ConnectProcess>) -> Self {
+        Self {
+            running: Ok(running),
+            closes: 0,
+            close_fails: false,
+        }
+    }
+}
+
+impl ConnectProcesses for FakeConnect {
+    fn is_installed(&mut self) -> bool {
+        true
+    }
+
+    fn running(&mut self) -> std::io::Result<Vec<ConnectProcess>> {
+        self.running
+            .clone()
+            .map_err(|()| std::io::Error::other("cannot list processes"))
+    }
+
+    fn close(&mut self) -> std::io::Result<()> {
+        self.closes += 1;
+        if self.close_fails {
+            return Err(std::io::Error::other("Connect is still running"));
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, _debugging_port: u16) -> std::io::Result<()> {
+        panic!("the uninstall hook never starts Connect");
+    }
+}
+
+fn connect(debugging_port: Option<u16>) -> ConnectProcess {
+    ConnectProcess {
+        pid: 7,
+        debugging_port,
+    }
+}
+
+#[test]
+fn uninstalling_closes_connect_left_open_with_its_debugging_port() {
+    let mut processes = FakeConnect::with(vec![connect(Some(9222))]);
+
+    assert!(close_unlocked_connect(&mut processes).unwrap());
+    assert_eq!(processes.closes, 1);
+}
+
+#[test]
+fn uninstalling_leaves_connect_alone_when_it_has_no_debugging_port() {
+    for running in [vec![], vec![connect(None)]] {
+        let mut processes = FakeConnect::with(running);
+
+        assert!(!close_unlocked_connect(&mut processes).unwrap());
+        assert_eq!(processes.closes, 0);
+    }
+}
+
+#[test]
+fn uninstalling_reports_a_connect_it_cannot_list_or_close() {
+    let mut unlisted = FakeConnect::with(vec![]);
+    unlisted.running = Err(());
+    assert!(close_unlocked_connect(&mut unlisted).is_err());
+
+    let mut stuck = FakeConnect::with(vec![connect(Some(9222))]);
+    stuck.close_fails = true;
+    assert!(close_unlocked_connect(&mut stuck).is_err());
+}
+
+#[test]
+fn an_update_never_applies_at_startup_without_the_users_choice() {
+    let main =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+    let (_, body) = main.split_once("fn main() {\n").unwrap();
+    let statement = body.split_once(';').unwrap().0;
+
+    assert!(
+        statement.contains(".set_auto_apply_on_startup(false)"),
+        "{statement}"
+    );
 }

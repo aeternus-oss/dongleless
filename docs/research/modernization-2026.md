@@ -29,8 +29,9 @@ Facts:
   published, no request process documented, and "there is currently no way to bypass the policy for
   an individual driver". https://support.microsoft.com/en-US/Windows/Hardware/Drivers/the-windows-driver-policy
 - Detection: Code Integrity Operational log, event 3076 (audited, would block) / 3077 (blocked);
-  policy state via `citool -lp -json`, eval policy {784c4414-79f4-4c32-a6a5-f0fb42a51d0d},
-  enforce policy {8F9CB695-5D48-48D6-A329-7202B44607E3}. Removing it (CiTool --remove-policy) is
+  policy state via `citool -lp -json`, eval policy {784c4414-79f4-4c32-a6a5-f0fb42a51d0d}.
+  Correction: {8F9CB695-5D48-48D6-A329-7202B44607E3} is the cross-certificate *exceptions* allowlist, enforced on every
+  Windows 11, and says nothing about whether com0com is blocked (checked on build 26300). Removing it (CiTool --remove-policy) is
   documented but weakens security; the README already correctly tells users not to. (same URL)
 - Field reports 2025-2026: com0com Code 52 with Secure Boot on; projects (PortBridge, emupos) say the
   real fix is a Microsoft-signed virtual serial driver.

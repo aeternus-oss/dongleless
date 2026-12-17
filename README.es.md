@@ -33,8 +33,6 @@ Dongleless nunca cambia los archivos ni los accesos directos de Lovense, y nunca
 5. Windows puede preguntar si quieres instalar software de dispositivo de **Steven William Hatchett**. Es el editor que firmó este controlador com0com. Elige **Instalar**.
 6. Al final, deja marcada la casilla **Ejecutar Dongleless** y elige **Finalizar**.
 
-Antes de instalar com0com, el instalador ejecuta `Dongleless.exe setup check`. Si Windows aplica en este PC una directiva de controladores que no permite com0com, el instalador lo indica y no instala ni com0com ni el par de puertos. Dongleless no puede funcionar en ese PC; consulta [Riesgos](#riesgos).
-
 Ejecuta el instalador otra vez cuando quieras para reparar los puertos. Ejecutarlo dos veces no cambia nada de lo que ya está en su sitio.
 
 ## Uso
@@ -75,7 +73,6 @@ Dongleless se instala en `C:\Program Files\Dongleless`. Además de iniciar el ic
 
 | Comando | Qué hace |
 | --- | --- |
-| `setup check` | Termina con 3 cuando `citool -lp -json` muestra que Windows aplica una directiva de controladores y com0com no funciona, y con 0 en los demás casos. El instalador lo ejecuta antes de instalar com0com. No cambia nada. |
 | `inspect-connect` | Escribe `%LOCALAPPDATA%\Dongleless\connect-inspection.json`, que describe cómo está construido Lovense Connect y por dónde llega al dongle. Solo lee: nunca cambia, reinicia ni cierra Connect. Ejecútalo mientras Connect funciona bajo Dongleless y adjunta el archivo cuando informes de que Connect cambió. |
 
 ## Comprobar la descarga
@@ -117,7 +114,7 @@ Dongleless se publica bajo la [Licencia MIT](LICENSE). com0com es software libre
 
 ## Para desarrolladores
 
-El programa está en `dongleless/`; `python -m dongleless` inicia el programa del icono y `python -m dongleless setup install|uninstall` crea o quita el par de puertos (el código de salida 3 significa que Windows bloqueó el controlador); `setup check` e `inspect-connect` se describen en [Comandos](#comandos). El script del instalador es `installer/dongleless.iss`; `.github/workflows/build.yml` lo compila en un runner de Windows con PyInstaller e Inno Setup, en las pull requests (como artefacto) y en las etiquetas `v*` (como recurso de la release).
+El programa está en `dongleless/`; `python -m dongleless` inicia el programa del icono y `python -m dongleless setup install|uninstall` crea o quita el par de puertos (el código de salida 3 significa que Windows bloqueó el controlador); `inspect-connect` se describe en [Comandos](#comandos). El script del instalador es `installer/dongleless.iss`; `.github/workflows/build.yml` lo compila en un runner de Windows con PyInstaller e Inno Setup, en las pull requests (como artefacto) y en las etiquetas `v*` (como recurso de la release).
 
 ```
 uv run --with pytest --with pyserial pytest -q

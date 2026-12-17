@@ -49,18 +49,10 @@ def _procedure(name: str) -> str:
     return match.group(0)
 
 
-def test_an_enforced_driver_policy_skips_com0com_and_the_port_pair():
-    policy_check = _procedure("DriverPolicyAllowsCom0com")
-    assert "'setup check'" in policy_check
-    assert "{#DriverBlockedExitCode}" in policy_check
-    assert "CustomMessage('DriverPolicyEnforced')" in policy_check
+def test_com0com_is_not_skipped_on_the_strength_of_a_driver_policy():
     post_install = _procedure("CurStepChanged")
-    assert re.search(
-        r"if not DriverPolicyAllowsCom0com then\s+Exit;"
-        r".*InstallCom0com.*CreatePortPair;",
-        post_install,
-        re.DOTALL,
-    )
+    assert "setup check" not in SCRIPT
+    assert re.search(r"begin\s+if Com0comPresent then", post_install)
 
 
 def test_com0com_goes_where_the_port_setup_looks_for_it():

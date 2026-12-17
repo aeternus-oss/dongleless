@@ -1,10 +1,10 @@
-### Requirement: Driver policy is checked before installing com0com
+### Requirement: A blocked com0com is reported after installing it
 Source: #19 S10
-`Dongleless.exe setup check` SHALL exit 3 when the enforced driver policy is active and com0com is not working, else 0; the installer then shows `DriverPolicyEnforced` and skips com0com and the port pair.
+The installer SHALL install com0com without consulting the Windows driver policy, and report a block from the device's problem code (`DriverBlocked`, tray `blocked`).
 
-#### Scenario: Enforced policy without com0com
-- WHEN the policy is enforced and com0com is absent
-- THEN com0com setup never runs
+#### Scenario: Windows blocks com0com
+- WHEN the com0com device reports a problem after installation
+- THEN the installer shows `DriverBlocked` and the tray says the driver is blocked
 
 ### Requirement: Connect can be inspected read-only
 Source: #19 S11

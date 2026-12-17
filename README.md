@@ -33,8 +33,6 @@ Dongleless never changes Lovense's files or shortcuts, and never sends commands 
 5. Windows may ask whether to install device software from **Steven William Hatchett**. That is the publisher who signed this com0com driver. Choose **Install**.
 6. At the end, leave **Launch Dongleless** checked and choose **Finish**.
 
-Before it installs com0com, the installer runs `Dongleless.exe setup check`. If Windows on this PC enforces a driver policy that does not allow com0com, the installer says so and installs neither com0com nor the port pair. Dongleless cannot work on that PC; see [Risks](#risks).
-
 Run the installer again at any time to repair the ports. Running it twice changes nothing that is already in place.
 
 ## Use
@@ -75,7 +73,6 @@ Dongleless installs to `C:\Program Files\Dongleless`. Besides starting the icon,
 
 | Command | What it does |
 | --- | --- |
-| `setup check` | Exits with 3 when `citool -lp -json` shows that Windows enforces a driver policy and com0com is not working, and with 0 otherwise. The installer runs it before installing com0com. It changes nothing. |
 | `inspect-connect` | Writes `%LOCALAPPDATA%\Dongleless\connect-inspection.json`, which describes how Lovense Connect is built and where it reaches the dongle. It only reads: it never changes, restarts or closes Connect. Run it while Connect runs under Dongleless, and attach the file when you report that Connect changed. |
 
 ## Check the download
@@ -103,7 +100,7 @@ This stops Dongleless, removes the program, its sign-in entry and the port pair 
 
 ## Risks
 
-**The com0com driver may be blocked by Windows.** com0com is a kernel driver. The 2.2.2.0 build Dongleless installs is signed with a certificate from 2010, under Microsoft's old cross-signing program. Windows 11 24H2 and later are removing trust in such drivers unless Microsoft allows them, and whether com0com is allowed is not documented. If Windows blocks it, or enforces a driver policy that does not allow it, the installer and the icon say so, and Dongleless cannot work on that PC. Do not turn off Windows security features to work around it: that weakens the security of the whole PC. Uninstall Dongleless instead.
+**The com0com driver may be blocked by Windows.** com0com is a kernel driver. The 2.2.2.0 build Dongleless installs is signed with a certificate from 2010, under Microsoft's old cross-signing program. Windows 11 24H2 and later are removing trust in such drivers unless Microsoft allows them, and whether com0com is allowed is not documented. If Windows blocks it, the installer and the icon say so, and Dongleless cannot work on that PC. Do not turn off Windows security features to work around it: that weakens the security of the whole PC. Uninstall Dongleless instead.
 
 Sources: [Kernel-mode code signing policy](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-), [Removing trust for the cross-signed driver program](https://techcommunity.microsoft.com/blog/windows-itpro-blog/advancing-windows-driver-security-removing-trust-for-the-cross-signed-driver-pro/4504818).
 
@@ -117,7 +114,7 @@ Dongleless is released under the [MIT License](LICENSE). com0com is free softwar
 
 ## For developers
 
-The program lives in `dongleless/`; `python -m dongleless` starts the tray program and `python -m dongleless setup install|uninstall` creates or removes the port pair (exit code 3 means Windows blocked the driver); `setup check` and `inspect-connect` are described in [Commands](#commands). The installer script is `installer/dongleless.iss`; `.github/workflows/build.yml` builds it on a Windows runner with PyInstaller and Inno Setup, on pull requests (as an artifact) and on `v*` tags (as a release asset).
+The program lives in `dongleless/`; `python -m dongleless` starts the tray program and `python -m dongleless setup install|uninstall` creates or removes the port pair (exit code 3 means Windows blocked the driver); `inspect-connect` is described in [Commands](#commands). The installer script is `installer/dongleless.iss`; `.github/workflows/build.yml` builds it on a Windows runner with PyInstaller and Inno Setup, on pull requests (as an artifact) and on `v*` tags (as a release asset).
 
 ```
 uv run --with pytest --with pyserial pytest -q

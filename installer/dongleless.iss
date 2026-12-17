@@ -35,7 +35,7 @@ SetupArchitecture=x64
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 WizardStyle=modern
-ShowLanguageDialog=auto
+ShowLanguageDialog=yes
 UsePreviousLanguage=yes
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
@@ -182,22 +182,6 @@ begin
       ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
 end;
 
-{ Run before com0com: when Windows enforces a driver policy that keeps the
-  com0com driver out, neither com0com nor the port pair is installed. The
-  program stays installed and its tray icon says the driver is blocked. }
-function DriverPolicyAllowsCom0com: Boolean;
-var
-  ResultCode: Integer;
-begin
-  if not Exec(ExpandConstant('{app}\{#AppExe}'), 'setup check', ExpandConstant('{app}'),
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    ResultCode := -1;
-  Log('Driver policy check exit code: ' + IntToStr(ResultCode));
-  Result := ResultCode <> {#DriverBlockedExitCode};
-  if not Result then
-    SuppressibleMsgBox(CustomMessage('DriverPolicyEnforced'), mbError, MB_OK, IDOK);
-end;
-
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningCopies;
@@ -208,8 +192,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    if not DriverPolicyAllowsCom0com then
-      Exit;
     if Com0comPresent then
       Log('com0com is already installed; leaving it as it is')
     else if not InstallCom0com then

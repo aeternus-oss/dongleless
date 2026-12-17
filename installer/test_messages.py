@@ -93,7 +93,7 @@ def test_every_locale_keeps_the_paragraph_breaks_of_english():
 def test_script_uses_the_generated_messages():
     assert re.search(r'^#include "messages\.iss"$', SCRIPT, re.MULTILINE)
     assert not re.search(r"^\[(Languages|CustomMessages)\]", SCRIPT, re.MULTILINE)
-    assert "ShowLanguageDialog=auto" in SCRIPT
+    assert "ShowLanguageDialog=yes" in SCRIPT
     assert "UsePreviousLanguage=yes" in SCRIPT
     assert "{cm:LaunchProgram,{#AppName}}" in SCRIPT
     assert "StartAfterInstall" not in SCRIPT

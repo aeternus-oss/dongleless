@@ -178,10 +178,10 @@ def main(
     parser.add_argument(
         "command", nargs="?", default="tray", choices=("tray", "setup", "inspect-connect")
     )
-    parser.add_argument("action", nargs="?", choices=("install", "uninstall", "check"))
+    parser.add_argument("action", nargs="?", choices=("install", "uninstall"))
     arguments = parser.parse_args(argv)
     if (arguments.command == "setup") != (arguments.action is not None):
-        parser.error("setup takes install, uninstall or check; other commands take nothing")
+        parser.error("setup takes install or uninstall; other commands take nothing")
     if arguments.command == "setup":
         return setup([arguments.action])
     if arguments.command == "inspect-connect":

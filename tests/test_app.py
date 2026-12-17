@@ -33,7 +33,7 @@ def test_the_tray_is_the_default_command(argv):
     assert setup.received == []
 
 
-@pytest.mark.parametrize("action", ["install", "uninstall", "check"])
+@pytest.mark.parametrize("action", ["install", "uninstall"])
 def test_setup_delegates_to_the_port_setup_and_returns_its_exit_code(action):
     tray, setup = Calls(), Calls(result=3)
 
@@ -64,8 +64,8 @@ def test_the_real_commands_are_wired_by_default():
         ["tray", "install"],
         ["bogus"],
         ["setup", "bogus"],
-        ["inspect-connect", "check"],
-        ["tray", "check"],
+        ["inspect-connect", "install"],
+        ["setup", "check"],
     ],
 )
 def test_a_wrong_command_line_is_refused(argv):

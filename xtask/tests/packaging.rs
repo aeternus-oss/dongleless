@@ -212,3 +212,18 @@ fn no_python_file_or_project_remains() {
     python_files(&support::root().join(".github"), &mut found);
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn fluent_langneg_is_0_14_2_in_the_manifest_and_the_notices() {
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest
+            .lines()
+            .any(|line| line.trim() == "fluent-langneg = \"0.14.2\""),
+        "Cargo.toml does not pin fluent-langneg 0.14.2"
+    );
+    assert!(
+        read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
+        "THIRD_PARTY_NOTICES.md does not list fluent-langneg 0.14.2"
+    );
+}

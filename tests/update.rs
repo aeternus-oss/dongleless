@@ -5,9 +5,9 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use dongleless::update::{
-    is_allowed_url, parse_latest_release, setup_name, signature_name, verify_setup, watch, Checker,
-    PublicKey, Release, ReleaseSource, Version, CHECK_INTERVAL, LATEST_RELEASE_URL, PUBLIC_KEY,
-    SETUP_ARGUMENTS,
+    is_allowed_url, next_hop, parse_latest_release, setup_name, signature_name, verify_setup,
+    watch, Checker, Hop, PublicKey, Release, ReleaseSource, Version, CHECK_INTERVAL,
+    LATEST_RELEASE_URL, MAX_REDIRECTS, PUBLIC_KEY, SETUP_ARGUMENTS,
 };
 
 fn version(text: &str) -> Version {
@@ -600,4 +600,91 @@ fn main_runs_no_installer_framework_first() {
     let main =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
     assert!(!main.to_lowercase().contains("velopack"));
+}
+
+const ASSET: &str = "https://github.com/aeternus-oss/dongleless/releases/download/v0.6.0/x.exe";
+const STORAGE: &str = "https://release-assets.githubusercontent.com/asset/1?sig=a";
+
+#[test]
+fn a_success_arrives_and_a_redirect_to_github_storage_is_followed() {
+    assert_eq!(next_hop(ASSET, 200, None, 0), Ok(Hop::Arrived));
+    assert_eq!(
+        next_hop(ASSET, 302, Some(STORAGE), 0),
+        Ok(Hop::Redirect(STORAGE.to_owned()))
+    );
+}
+
+#[test]
+fn a_redirect_off_github_is_refused() {
+    for location in [
+        "https://evil.example/x",
+        "http://github.com/x",
+        "https://github.com.evil.example/x",
+    ] {
+        assert!(
+            next_hop(ASSET, 302, Some(location), 0).is_err(),
+            "{location}"
+        );
+    }
+}
+
+#[test]
+fn a_relative_or_missing_location_is_refused() {
+    for location in [Some("/aeternus-oss/dongleless/x.exe"), Some("x.exe"), None] {
+        assert!(next_hop(ASSET, 302, location, 0).is_err(), "{location:?}");
+    }
+}
+
+#[test]
+fn a_sixth_redirect_is_refused() {
+    assert_eq!(MAX_REDIRECTS, 5);
+    assert_eq!(
+        next_hop(ASSET, 302, Some(STORAGE), MAX_REDIRECTS - 1),
+        Ok(Hop::Redirect(STORAGE.to_owned()))
+    );
+    assert!(next_hop(ASSET, 302, Some(STORAGE), MAX_REDIRECTS).is_err());
+}
+
+#[test]
+fn an_error_status_is_refused() {
+    for status in [404, 403, 500, 100] {
+        assert!(next_hop(ASSET, status, None, 0).is_err(), "{status}");
+    }
+}
+
+/// The setup stays locked from its verification until it starts, and a real program starts
+/// while the lock is held.
+#[cfg(windows)]
+#[test]
+fn the_verified_setup_cannot_be_changed_and_still_starts() {
+    let program = std::fs::read(env!("CARGO_BIN_EXE_Dongleless")).unwrap();
+    let signer = Signer::new();
+    let source = FakeSource::offering(
+        release("0.6.0"),
+        &program,
+        Some(signer.sign(&program, "version:0.6.0")),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let folder = downloads_folder(&root);
+    let checker =
+        Checker::new(&source, version("0.5.0"), folder.clone()).with_public_key(signer.verifier());
+
+    checker
+        .apply(|setup| {
+            assert!(
+                std::fs::OpenOptions::new().write(true).open(setup).is_err(),
+                "the setup opened for writing"
+            );
+            assert!(
+                std::fs::rename(setup, setup.with_extension("swapped")).is_err(),
+                "the setup was renamed"
+            );
+            assert!(
+                std::fs::remove_file(setup).is_err(),
+                "the setup was deleted"
+            );
+            dongleless::win32::launch_detached(setup, &["--version".to_owned()], &folder)
+                .map_err(|error| format!("the setup did not start: {error}"))
+        })
+        .unwrap();
 }

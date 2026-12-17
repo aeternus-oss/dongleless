@@ -112,6 +112,43 @@ pub fn is_allowed_url(url: &str) -> bool {
             .is_some_and(|name| !name.is_empty() && !name.ends_with('.'))
 }
 
+/// The most redirects followed for one request.
+pub const MAX_REDIRECTS: usize = 5;
+
+/// Where a request goes after an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hop {
+    /// The answer is the file asked for.
+    Arrived,
+    /// Ask this allowed address next.
+    Redirect(String),
+}
+
+/// Decides what follows an answer with `status` and `location` to `url`, after
+/// `redirects_followed` redirects. A redirect must name an absolute address that
+/// [`is_allowed_url`] accepts, and at most [`MAX_REDIRECTS`] are followed.
+pub fn next_hop(
+    url: &str,
+    status: u16,
+    location: Option<&str>,
+    redirects_followed: usize,
+) -> Result<Hop, String> {
+    match status {
+        200..=299 => Ok(Hop::Arrived),
+        300..=399 => {
+            if redirects_followed >= MAX_REDIRECTS {
+                return Err(format!("{url} redirects too often"));
+            }
+            let next = location.ok_or_else(|| format!("{url} redirects nowhere"))?;
+            if !is_allowed_url(next) {
+                return Err(format!("{url} redirects to {next}, which is refused"));
+            }
+            Ok(Hop::Redirect(next.to_owned()))
+        }
+        _ => Err(format!("{url} answered {status}")),
+    }
+}
+
 /// Checks that `signature` is a minisign signature of `setup` by `public_key` whose trusted
 /// comment is exactly `version:<version>`, so an older setup cannot pass for a newer one.
 pub fn verify_setup(
@@ -318,11 +355,10 @@ mod github {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
     use super::{
-        current_version, is_allowed_url, parse_latest_release, Checker, Release, ReleaseSource,
-        LATEST_RELEASE_URL, SETUP_ARGUMENTS,
+        current_version, is_allowed_url, next_hop, parse_latest_release, Checker, Hop, Release,
+        ReleaseSource, LATEST_RELEASE_URL, SETUP_ARGUMENTS,
     };
 
-    const MAX_REDIRECTS: usize = 5;
     const RELEASE_LIMIT_BYTES: u64 = 1024 * 1024;
     const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -358,11 +394,12 @@ mod github {
         }
 
         fn get(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+            if !is_allowed_url(url) {
+                return Err(format!("Refusing to connect to {url}"));
+            }
             let mut url = url.to_owned();
-            for _ in 0..=MAX_REDIRECTS {
-                if !is_allowed_url(&url) {
-                    return Err(format!("Refusing to connect to {url}"));
-                }
+            let mut redirects_followed = 0;
+            loop {
                 let response = self
                     .agent
                     .get(&url)
@@ -372,22 +409,23 @@ mod github {
                     )
                     .call()
                     .map_err(|error| format!("Cannot reach {url}: {error}"))?;
-                let status = response.status();
-                if status.is_redirection() {
-                    url = response
-                        .headers()
-                        .get("location")
-                        .and_then(|location| location.to_str().ok())
-                        .ok_or_else(|| format!("{url} redirects nowhere"))?
-                        .to_owned();
-                    continue;
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|location| location.to_str().ok());
+                match next_hop(
+                    &url,
+                    response.status().as_u16(),
+                    location,
+                    redirects_followed,
+                )? {
+                    Hop::Arrived => return Ok(response),
+                    Hop::Redirect(next) => {
+                        url = next;
+                        redirects_followed += 1;
+                    }
                 }
-                if !status.is_success() {
-                    return Err(format!("{url} answered {status}"));
-                }
-                return Ok(response);
             }
-            Err(format!("{url} redirects too often"))
         }
     }
 

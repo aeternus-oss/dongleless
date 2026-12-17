@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use dongleless::{app, inspect, texts::Texts};
+use dongleless::{app, inspect, texts::Texts, update};
+use velopack::VelopackApp;
 
 const USAGE: &str = "usage: dongleless [tray | inspect-connect | --version]";
 
@@ -28,6 +29,7 @@ fn dispatch(arguments: &[String]) -> i32 {
 }
 
 fn main() {
+    update::with_install_hooks(VelopackApp::build()).run();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(dispatch(&arguments));
 }

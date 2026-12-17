@@ -5,7 +5,7 @@
 #define AppName "Dongleless"
 #define AppExe "Dongleless.exe"
 #ifndef AppVersion
-#define AppVersion "0.4.0"
+#define AppVersion "0.5.0"
 #endif
 #ifndef ProgramExe
 #define ProgramExe "..\target\x86_64-pc-windows-msvc\release\Dongleless.exe"

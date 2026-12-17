@@ -17,6 +17,8 @@ pub struct Texts {
     not_installed: String,
     error: String,
     quit: String,
+    update_available: String,
+    update_restart: String,
 }
 
 impl Texts {
@@ -57,6 +59,8 @@ impl Texts {
             not_installed: message("not_installed"),
             error: message("error"),
             quit: message("quit"),
+            update_available: message("update_available"),
+            update_restart: message("update_restart"),
         }
     }
 
@@ -78,6 +82,16 @@ impl Texts {
 
     pub fn quit(&self) -> &str {
         &self.quit
+    }
+
+    /// The menu entry that downloads the update and restarts.
+    pub fn update_available(&self) -> &str {
+        &self.update_available
+    }
+
+    /// The menu line shown while the update downloads and installs.
+    pub fn update_restart(&self) -> &str {
+        &self.update_restart
     }
 }
 

@@ -17,6 +17,15 @@ pub const INSTANCE_MUTEX: &str = "Local\\Dongleless";
 pub const LOG_BYTES: u64 = 1_000_000;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
+/// What the tray window hears from the threads behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    State(State),
+    UpdateFound,
+    /// The update the user picked could not start.
+    UpdateFailed,
+}
+
 /// What the tray icon is showing the state of.
 pub trait Program {
     fn poll(&mut self) -> State;
@@ -216,8 +225,9 @@ pub fn run(texts: &Texts) -> i32 {
     }
 }
 
+/// Sends the log to `%LOCALAPPDATA%\Dongleless\dongleless.log`.
 #[cfg(windows)]
-fn start_logging() {
+pub(crate) fn start_logging() {
     let folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
     let logger = LOGGER.get_or_init(|| Logger::new(folder.as_deref()));
@@ -233,31 +243,49 @@ fn run_tray(texts: &Texts) -> io::Result<()> {
 
     use crate::cdp::CdpDebugger;
     use crate::connect::WindowsConnectProcesses;
-    use crate::tray::{Event, Shell, Tray};
-    use crate::win32::shell::Window;
+    use crate::tray::{Event, Request, Shell, Tray};
+    use crate::win32::shell::{Poster, Window};
     use crate::win32::system_processes;
 
     let tray = Tray::new(texts.clone());
     let (quit_sender, quit) = channel();
-    let (state_sender, states) = channel();
+    let (notice_sender, notices) = channel();
+    // The window does not exist before its handler, so the handler gets its poster later.
+    let handler_poster = std::cell::OnceCell::<Poster>::new();
+    let update_notices = notice_sender.clone();
+    let update_quit = quit_sender.clone();
     let handler = |event: Event, shell: &mut dyn Shell| {
         if event == Event::Refresh {
-            for state in states.try_iter() {
-                tray.set_state(state);
+            for notice in notices.try_iter() {
+                match notice {
+                    Notice::State(state) => tray.set_state(state),
+                    Notice::UpdateFound => tray.offer_update(),
+                    Notice::UpdateFailed => tray.update_failed(),
+                }
             }
         }
-        if tray.handle(event, shell) {
+        match tray.handle(event, shell) {
             // A watcher that is gone has already asked the window to stop.
-            let _ = quit_sender.send(());
+            Some(Request::Quit) => {
+                let _ = quit_sender.send(());
+            }
+            Some(Request::Update) => {
+                if let Some(&poster) = handler_poster.get() {
+                    start_update(poster, update_notices.clone(), update_quit.clone());
+                }
+            }
+            None => {}
         }
     };
     let window = Window::create(&handler)?;
     let poster = window.poster();
+    let _ = handler_poster.set(poster);
+    let update_stop = check_for_updates(poster, notice_sender.clone());
     let watcher = std::thread::Builder::new().spawn(move || {
         let processes = WindowsConnectProcesses::from_environment(system_processes());
         let mut connect = ConnectController::new(processes, CdpDebugger);
         let publish = |state| {
-            if state_sender.send(state).is_ok() {
+            if notice_sender.send(Notice::State(state)).is_ok() {
                 poster.refresh();
             }
         };
@@ -268,10 +296,76 @@ fn run_tray(texts: &Texts) -> io::Result<()> {
     let pumped = window.run();
     // Without its window the tray cannot be quit, so the watcher is told to finish.
     let _ = quit_sender.send(());
+    // A check in progress may wait for the network; the process ends without it.
+    drop(update_stop);
     if watcher.join().is_err() {
         log::error!("The watcher of Connect failed");
     }
     pumped
+}
+
+/// Checks for updates on a thread of its own until the returned sender is dropped.
+#[cfg(windows)]
+fn check_for_updates(
+    poster: crate::win32::shell::Poster,
+    notices: std::sync::mpsc::Sender<Notice>,
+) -> Option<std::sync::mpsc::Sender<()>> {
+    use crate::update::{current_version, watch, Checker, GithubReleases, CHECK_INTERVAL};
+
+    let releases = match GithubReleases::new() {
+        Ok(releases) => releases,
+        Err(error) => {
+            log::info!("{error}");
+            return None;
+        }
+    };
+    let (stop_sender, stop) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().spawn(move || {
+        let checker = Checker::new(releases, current_version());
+        watch(&checker, &stop, CHECK_INTERVAL, |newest| {
+            log::info!("Dongleless {newest} is available");
+            if notices.send(Notice::UpdateFound).is_ok() {
+                poster.refresh();
+            }
+        });
+    });
+    match started {
+        Ok(_) => Some(stop_sender),
+        Err(error) => {
+            log::error!("Cannot start checking for updates: {error}");
+            None
+        }
+    }
+}
+
+/// Downloads and starts the update the user picked on a thread of its own, then quits so the
+/// updater can install it and start Dongleless again. A failure offers the update again.
+#[cfg(windows)]
+fn start_update(
+    poster: crate::win32::shell::Poster,
+    notices: std::sync::mpsc::Sender<Notice>,
+    quit: std::sync::mpsc::Sender<()>,
+) {
+    let offer_again = move |error: String| {
+        log::error!("{error}");
+        if notices.send(Notice::UpdateFailed).is_ok() {
+            poster.refresh();
+        }
+    };
+    let retry = offer_again.clone();
+    let started = std::thread::Builder::new().spawn(move || {
+        match crate::update::apply_and_restart() {
+            Ok(()) => {
+                log::info!("The update installs once Dongleless quits");
+                // A watcher that is gone has already asked the window to stop.
+                let _ = quit.send(());
+            }
+            Err(error) => offer_again(error),
+        }
+    });
+    if let Err(error) = started {
+        retry(format!("Cannot start the update: {error}"));
+    }
 }
 
 /// The tray icon exists only on Windows.

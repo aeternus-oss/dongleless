@@ -1,23 +1,21 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use xtask::recreate::{self, GhCli, ThreadSleeper};
 use xtask::{repository_root, sign, size};
 
-const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  size-gate <file> [--max-bytes N]   fail when <file> is larger than N bytes (default 6 MiB)\n  recreate-repo --source OWNER/REPO --target OWNER/REPO --rules FILE [--dry-run]\n                                     copy a repository into an empty one\n  recreate-repo --audit --rules FILE --target OWNER/REPO\n                                     check a repository against the rule file\n  sign-setup <setup> <version>       sign <setup> for <version> with the minisign key in\n                                     MINISIGN_KEY (password in MINISIGN_PASSWORD)";
+const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  size-gate <file> [--max-bytes N]   fail when <file> is larger than N bytes (default 6 MiB)\n  sign-setup <setup> <version>       sign <setup> for <version> with the minisign key in\n                                     MINISIGN_KEY (password in MINISIGN_PASSWORD)";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments.as_slice() {
-        ["recreate-repo", rest @ ..] => run_recreate(rest),
         ["size-gate", file] => run_size_gate(file, size::MAX_PROGRAM_BYTES),
         ["size-gate", file, "--max-bytes", limit] => match limit.parse() {
             Ok(limit) => run_size_gate(file, limit),
             Err(_) => usage_error(&format!("Not a byte count: {limit}")),
         },
         ["sign-setup", setup, version] => run_sign_setup(setup, version),
-        [name, ..] if !["size-gate", "recreate-repo", "sign-setup"].contains(name) => {
+        [name, ..] if !["size-gate", "sign-setup"].contains(name) => {
             usage_error(&format!("Unknown task: {name}"))
         }
         _ => usage_error(""),
@@ -63,17 +61,6 @@ fn run_sign_setup(setup: &str, version: &str) -> ExitCode {
             )
         });
     report(result)
-}
-
-fn run_recreate(arguments: &[&str]) -> ExitCode {
-    let code = recreate::run(
-        arguments,
-        &mut GhCli,
-        &mut ThreadSleeper,
-        &mut std::io::stdout(),
-        &mut std::io::stderr(),
-    );
-    ExitCode::from(code)
 }
 
 fn report(result: Result<String, String>) -> ExitCode {

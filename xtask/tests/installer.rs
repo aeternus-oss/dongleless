@@ -430,9 +430,10 @@ fn inno_setup_is_pinned_and_hash_checked() {
         .and_then(|rest| rest.strip_suffix('\''))
         .expect("a pinned SHA-256");
     assert_eq!(hash.len(), 64);
-    assert!(hash
-        .chars()
-        .all(|character| matches!(character, '0'..='9' | 'a'..='f')));
+    assert!(
+        hash.chars()
+            .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
+    );
     assert!(fetch.contains("if ($actualSha256 -ne $ExpectedSha256) {"));
     assert!(fetch.contains("$ErrorActionPreference = 'Stop'"));
     let download = fetch.find("Invoke-WebRequest").unwrap();

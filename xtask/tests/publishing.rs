@@ -78,10 +78,10 @@ fn job_check_names(workflow: &str) -> BTreeSet<String> {
                 names.insert(name.unwrap_or(id));
             }
             current = Some((line.trim().trim_end_matches(':').to_string(), None));
-        } else if let Some(value) = line.strip_prefix("    name: ") {
-            if let Some((_, name)) = current.as_mut() {
-                *name = Some(value.trim().trim_matches('"').to_string());
-            }
+        } else if let Some(value) = line.strip_prefix("    name: ")
+            && let Some((_, name)) = current.as_mut()
+        {
+            *name = Some(value.trim().trim_matches('"').to_string());
         }
     }
     if let Some((id, name)) = current {
@@ -164,9 +164,11 @@ fn security_policy_points_to_private_reporting_and_lists_no_email() {
     let security = read("SECURITY.md");
     assert!(!security.contains('@'));
     assert!(security.contains("security/advisories/new"));
-    assert!(security
-        .to_lowercase()
-        .contains("private vulnerability reporting"));
+    assert!(
+        security
+            .to_lowercase()
+            .contains("private vulnerability reporting")
+    );
 }
 
 #[test]
@@ -223,7 +225,6 @@ fn the_secret_scan_reads_the_full_history_on_every_push_and_pull_request() {
 fn the_runbook_lists_the_human_steps_in_order() {
     let runbook = collapse_whitespace(&read("docs/publishing.md"));
     let steps = [
-        "cargo xtask recreate-repo --audit",
         "--visibility public",
         "gh api --method POST repos/aeternus-oss/dongleless/rulesets --input .github/rulesets/main.json",
         "repos/aeternus-oss/dongleless/private-vulnerability-reporting",

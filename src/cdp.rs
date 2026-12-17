@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tungstenite::Message;
 
 pub const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,7 +29,7 @@ pub trait Debugger {
     fn pages(&mut self, port: u16) -> Result<Vec<String>, DebuggerError>;
     /// The value of `expression` evaluated in the window at `page`.
     fn evaluate(&mut self, port: u16, page: &str, expression: &str)
-        -> Result<Value, DebuggerError>;
+    -> Result<Value, DebuggerError>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]

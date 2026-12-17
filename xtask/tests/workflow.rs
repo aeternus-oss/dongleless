@@ -5,20 +5,6 @@ mod support;
 
 use support::{all_workflows, collapse_whitespace, job, read, root, run_blocks, workflow};
 
-/// The `vpk` .NET tool must come from the same Velopack release as the `velopack` crate.
-fn velopack_crate_version() -> String {
-    let manifest = read("Cargo.toml");
-    let line = manifest
-        .lines()
-        .find(|line| line.starts_with("velopack = "))
-        .expect("Cargo.toml depends on velopack");
-    let pinned = line.trim_start_matches("velopack = ").trim_matches('"');
-    pinned
-        .strip_prefix('=')
-        .unwrap_or_else(|| panic!("velopack is not pinned with '=': {line}"))
-        .to_string()
-}
-
 /// The text of the first `run:` block that contains `needle`.
 fn run_block_with(workflow: &str, needle: &str) -> String {
     run_blocks(workflow)
@@ -103,17 +89,6 @@ fn workflow_reads_the_version_from_cargo_toml() {
     let workflow = workflow();
     assert!(workflow.contains("Cargo.toml"));
     assert!(!workflow.contains("pyproject.toml"));
-}
-
-#[test]
-fn vpk_is_pinned_to_the_velopack_crate_version() {
-    let version = velopack_crate_version();
-    let install = collapse_whitespace(&run_block_with(&workflow(), "dotnet tool install"));
-    assert!(install.contains("vpk --version"), "{install}");
-    assert!(
-        install.contains(&format!("vpk --version {version} ")),
-        "{install} does not pin vpk {version}"
-    );
 }
 
 #[test]

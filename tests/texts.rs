@@ -12,7 +12,7 @@ const TAGS: [&str; 12] = [
 const HAND_WRITTEN: [&str; 2] = ["en", "es"];
 const MACHINE_HEADER: &str = "# Machine-translated. Corrections welcome.";
 const WINDOWS_TOOLTIP_LIMIT: usize = 127;
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 9] = [
     "ready",
     "waiting",
     "not_installed",
@@ -20,6 +20,8 @@ const KEYS: [&str; 7] = [
     "quit",
     "update_available",
     "update_restart",
+    "welcome_title",
+    "welcome",
 ];
 const STATES: [State; 4] = [
     State::Ready,
@@ -160,7 +162,7 @@ fn translations_say_they_are_machine_made() {
 }
 
 #[test]
-fn every_locale_has_exactly_the_four_states_quit_and_the_update_texts() {
+fn every_locale_has_exactly_the_four_states_quit_the_update_and_the_welcome_texts() {
     for tag in TAGS {
         let words = messages(&locales().join(tag).join("tray.ftl")).unwrap();
         let keys: Vec<&str> = words.iter().map(|(key, _)| key.as_str()).collect();
@@ -174,6 +176,8 @@ fn every_locale_has_exactly_the_four_states_quit_and_the_update_texts() {
                 texts.quit(),
                 texts.update_available(),
                 texts.update_restart(),
+                texts.welcome_title(),
+                texts.welcome(),
             ])
             .collect();
         let written: Vec<&str> = words.iter().map(|(_, value)| value.as_str()).collect();
@@ -284,5 +288,14 @@ fn a_line_outside_the_subset_is_rejected() {
             Err("cannot read line 2".to_owned()),
             "{line}"
         );
+    }
+}
+
+#[test]
+fn the_welcome_says_where_dongleless_runs_and_names_lovense_connect() {
+    for tag in TAGS {
+        let texts = Texts::load(tag);
+        assert!(texts.welcome().contains("Lovense Connect"), "{tag}");
+        assert!(texts.welcome_title().contains("Dongleless"), "{tag}");
     }
 }

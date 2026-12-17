@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cdp::Debugger;
 use crate::connect::{ConnectController, ConnectProcesses, State};
@@ -87,6 +87,52 @@ pub fn claim_single_instance(create_mutex: impl FnOnce(&str) -> (bool, u32)) -> 
         )));
     }
     Ok(error != ERROR_ALREADY_EXISTS)
+}
+
+/// A tray of this user that may already be running.
+pub trait RunningTray {
+    /// Asks it to quit, as Quit in its menu would, and returns whether one was running.
+    fn close(&mut self) -> bool;
+    fn is_open(&mut self) -> bool;
+}
+
+/// How long `dongleless --quit` waits for the tray, which closes Connect before it exits.
+pub const QUIT_TIMEOUT: Duration = Duration::from_secs(20);
+const QUIT_POLL: Duration = Duration::from_millis(100);
+
+/// Closes a running tray and waits up to `timeout` for it to exit, then closes a Connect still
+/// running with a debugging port. Returns whether it closed Connect itself.
+pub fn quit_running(
+    tray: &mut impl RunningTray,
+    processes: &mut impl ConnectProcesses,
+    timeout: Duration,
+) -> io::Result<bool> {
+    if tray.close() {
+        let deadline = Instant::now() + timeout;
+        while tray.is_open() {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The running Dongleless did not quit",
+                ));
+            }
+            std::thread::sleep(QUIT_POLL.min(timeout));
+        }
+    }
+    close_unlocked_connect(processes)
+}
+
+/// Closes Connect when it still runs with a debugging port, as Quit would, and returns
+/// whether it did. Closing waits at most [`crate::connect::CLOSE_TIMEOUT`].
+pub fn close_unlocked_connect(processes: &mut impl ConnectProcesses) -> io::Result<bool> {
+    let unlocked = processes
+        .running()?
+        .iter()
+        .any(|process| process.debugging_port.is_some());
+    if unlocked {
+        processes.close()?;
+    }
+    Ok(unlocked)
 }
 
 /// The log file, which keeps one older copy once it is full.
@@ -204,9 +250,10 @@ pub fn utc_time(seconds: u64) -> String {
     )
 }
 
-/// Runs the tray program until Quit is picked and returns its exit code.
+/// Runs the tray program until Quit is picked and returns its exit code. With `welcome`, a
+/// message tells where the icon is, as after an interactive install.
 #[cfg(windows)]
-pub fn run(texts: &Texts) -> i32 {
+pub fn run(texts: &Texts, welcome: bool) -> i32 {
     match claim_single_instance(crate::win32::shell::create_mutex) {
         Ok(true) => {}
         Ok(false) => return 0,
@@ -216,13 +263,22 @@ pub fn run(texts: &Texts) -> i32 {
         }
     }
     start_logging();
-    match run_tray(texts) {
+    match run_tray(texts, welcome) {
         Ok(()) => 0,
         Err(error) => {
             log::error!("The tray stopped working: {error}");
             1
         }
     }
+}
+
+/// `%LOCALAPPDATA%\Dongleless`, which holds the log and the downloaded updates.
+#[cfg(windows)]
+fn data_folder() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .map(|folder| folder.join("Dongleless"))
 }
 
 /// Sends the log to `%LOCALAPPDATA%\Dongleless\dongleless.log`.
@@ -238,7 +294,7 @@ pub(crate) fn start_logging() {
 }
 
 #[cfg(windows)]
-fn run_tray(texts: &Texts) -> io::Result<()> {
+fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
     use std::sync::mpsc::channel;
 
     use crate::cdp::CdpDebugger;
@@ -280,6 +336,9 @@ fn run_tray(texts: &Texts) -> io::Result<()> {
     let window = Window::create(&handler)?;
     let poster = window.poster();
     let _ = handler_poster.set(poster);
+    if welcome {
+        show_welcome(texts);
+    }
     let update_stop = check_for_updates(poster, notice_sender.clone());
     let watcher = std::thread::Builder::new().spawn(move || {
         let processes = WindowsConnectProcesses::from_environment(system_processes());
@@ -304,6 +363,17 @@ fn run_tray(texts: &Texts) -> io::Result<()> {
     pumped
 }
 
+/// Shows the welcome message on a thread of its own, so the tray works meanwhile.
+#[cfg(windows)]
+fn show_welcome(texts: &Texts) {
+    let (title, text) = (texts.welcome_title().to_owned(), texts.welcome().to_owned());
+    let shown =
+        std::thread::Builder::new().spawn(move || crate::win32::shell::show_message(&title, &text));
+    if let Err(error) = shown {
+        log::error!("Cannot show the welcome message: {error}");
+    }
+}
+
 /// Checks for updates on a thread of its own until the returned sender is dropped.
 #[cfg(windows)]
 fn check_for_updates(
@@ -312,16 +382,15 @@ fn check_for_updates(
 ) -> Option<std::sync::mpsc::Sender<()>> {
     use crate::update::{current_version, watch, Checker, GithubReleases, CHECK_INTERVAL};
 
-    let releases = match GithubReleases::new() {
-        Ok(releases) => releases,
-        Err(error) => {
-            log::info!("{error}");
-            return None;
-        }
+    let Some(folder) = data_folder() else {
+        log::info!("Updates are off: LOCALAPPDATA is not set");
+        return None;
     };
+    // A setup that ran earlier has finished by now.
+    crate::update::remove_downloads(&folder);
     let (stop_sender, stop) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().spawn(move || {
-        let checker = Checker::new(releases, current_version());
+        let checker = Checker::new(GithubReleases::new(), current_version(), folder);
         watch(&checker, &stop, CHECK_INTERVAL, |newest| {
             log::info!("Dongleless {newest} is available");
             if notices.send(Notice::UpdateFound).is_ok() {
@@ -338,8 +407,8 @@ fn check_for_updates(
     }
 }
 
-/// Downloads and starts the update the user picked on a thread of its own, then quits so the
-/// updater can install it and start Dongleless again. A failure offers the update again.
+/// Downloads, verifies and starts the setup the user picked on a thread of its own, then quits
+/// so the setup can replace Dongleless and start it again. A failure offers the update again.
 #[cfg(windows)]
 fn start_update(
     poster: crate::win32::shell::Poster,
@@ -354,9 +423,13 @@ fn start_update(
     };
     let retry = offer_again.clone();
     let started = std::thread::Builder::new().spawn(move || {
-        match crate::update::apply_and_restart() {
-            Ok(()) => {
-                log::info!("The update installs once Dongleless quits");
+        let Some(folder) = data_folder() else {
+            offer_again("Cannot update: LOCALAPPDATA is not set".to_owned());
+            return;
+        };
+        match crate::update::install_update(&folder) {
+            Ok(version) => {
+                log::info!("The setup of Dongleless {version} is running");
                 // A watcher that is gone has already asked the window to stop.
                 let _ = quit.send(());
             }
@@ -368,9 +441,40 @@ fn start_update(
     }
 }
 
+/// Closes a running tray and a Connect left with a debugging port, for the uninstaller.
+#[cfg(windows)]
+pub fn quit() -> i32 {
+    use crate::connect::WindowsConnectProcesses;
+
+    start_logging();
+    let mut processes = WindowsConnectProcesses::from_environment(crate::win32::system_processes());
+    match quit_running(
+        &mut crate::win32::shell::WindowsTray,
+        &mut processes,
+        QUIT_TIMEOUT,
+    ) {
+        Ok(closed) => {
+            if closed {
+                log::info!("Closed Lovense Connect");
+            }
+            0
+        }
+        Err(error) => {
+            log::error!("Cannot quit Dongleless: {error}");
+            1
+        }
+    }
+}
+
+/// Nothing runs outside Windows.
+#[cfg(not(windows))]
+pub fn quit() -> i32 {
+    0
+}
+
 /// The tray icon exists only on Windows.
 #[cfg(not(windows))]
-pub fn run(texts: &Texts) -> i32 {
+pub fn run(texts: &Texts, _welcome: bool) -> i32 {
     eprintln!("{}", texts.state_text(State::Error));
     1
 }

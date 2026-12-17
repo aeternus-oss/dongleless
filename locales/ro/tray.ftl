@@ -6,3 +6,5 @@ error = Ceva nu a mers bine. Închide Lovense Connect, așteaptă câteva secund
 quit = Ieșire
 update_available = Actualizare disponibilă: instalează și repornește
 update_restart = Se actualizează. Dongleless repornește singur.
+welcome_title = Bun venit în Dongleless
+welcome = Dongleless rulează lângă ceas. Acum deschide Lovense Connect.

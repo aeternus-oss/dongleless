@@ -1,49 +1,183 @@
-//! Updates from this repository's GitHub Releases, through Velopack.
+//! Updates from this repository's GitHub Releases.
 //!
 //! The tray asks a [`Checker`] for a newer release at startup and every [`CHECK_INTERVAL`].
 //! Nothing is downloaded until the user picks the update in the menu, which calls
-//! [`apply_and_restart`]. The Velopack install and uninstall hooks add and remove the
-//! sign-in entry.
+//! [`Checker::apply`]: it downloads the setup into the data folder, checks its minisign
+//! signature against [`PUBLIC_KEY`] and the release version, and only then runs it with
+//! [`SETUP_ARGUMENTS`]. The setup closes and restarts Dongleless.
 
-use std::io;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+pub use minisign_verify::PublicKey;
 pub use semver::Version;
+use serde_json::Value;
 
-use crate::connect::ConnectProcesses;
-
-/// The repository whose releases carry `releases.win.json`.
-pub const REPOSITORY: &str = "https://github.com/aeternus-oss/dongleless";
+/// Where the tray learns about the newest release.
+pub const LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/aeternus-oss/dongleless/releases/latest";
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-/// The key under `HKEY_CURRENT_USER` that starts programs at sign-in.
-pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const RUN_VALUE: &str = "Dongleless";
+/// The minisign key that signs every release setup.
+pub const PUBLIC_KEY: &str = "untrusted comment: minisign2 public key F0BFE36B8233C5B4
+U0y0xTOCa+O/8DU+sr4RJsteUe6O2BymzSygsJkGm+6Ajeh7omIOujWQ";
+/// Inno Setup runs without questions but with its progress window, and never reboots.
+pub const SETUP_ARGUMENTS: [&str; 4] = ["/SILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART"];
+/// The most a setup download may weigh; the program itself stays under 6 MiB.
+pub const SETUP_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+/// SLH-DSA signatures are about 10 KiB once encoded.
+pub const SIGNATURE_LIMIT_BYTES: u64 = 64 * 1024;
+const SETUP_PREFIX: &str = "Dongleless-Setup-";
+const ALLOWED_HOSTS: [&str; 2] = ["api.github.com", "github.com"];
+const ALLOWED_HOST_SUFFIX: &str = ".githubusercontent.com";
+
+/// The setup file of a release.
+pub fn setup_name(version: &Version) -> String {
+    format!("{SETUP_PREFIX}{version}.exe")
+}
+
+/// The minisign signature file of a release's setup.
+pub fn signature_name(version: &Version) -> String {
+    format!("{}.minisig", setup_name(version))
+}
+
+/// A release offered by GitHub, with the addresses of its setup and signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: Version,
+    pub setup_url: String,
+    pub signature_url: String,
+}
+
+/// Reads the answer of [`LATEST_RELEASE_URL`]: `None` for a draft or prerelease, an error
+/// when the tag is not a version or the setup or its signature is missing.
+pub fn parse_latest_release(json: &[u8]) -> Result<Option<Release>, String> {
+    let release: Value = serde_json::from_slice(json)
+        .map_err(|error| format!("The release is not valid JSON: {error}"))?;
+    let flag = |name: &str| release.get(name).and_then(Value::as_bool) == Some(true);
+    if flag("draft") || flag("prerelease") {
+        return Ok(None);
+    }
+    let tag = release
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .ok_or("The release has no tag")?;
+    let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+        .map_err(|error| format!("The release tag {tag} is not a version: {error}"))?;
+    let assets = release
+        .get("assets")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let url_of = |name: String| -> Result<String, String> {
+        let url = assets
+            .iter()
+            .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name.as_str()))
+            .and_then(|asset| asset.get("browser_download_url"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("The release {version} has no {name}"))?;
+        if !is_allowed_url(url) {
+            return Err(format!("The release {version} serves {name} from {url}"));
+        }
+        Ok(url.to_owned())
+    };
+    Ok(Some(Release {
+        setup_url: url_of(setup_name(&version))?,
+        signature_url: url_of(signature_name(&version))?,
+        version,
+    }))
+}
+
+/// `true` for an HTTPS address on GitHub's API, site or download hosts, with no user name
+/// or port.
+pub fn is_allowed_url(url: &str) -> bool {
+    let Some(scheme) = url.get(..8) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return false;
+    }
+    let rest = &url[8..];
+    let Some(end) = rest.find('/') else {
+        return false;
+    };
+    let host = rest[..end].to_ascii_lowercase();
+    if host.contains(['@', ':', '?', '#', '\\']) {
+        return false;
+    }
+    ALLOWED_HOSTS.contains(&host.as_str())
+        || host
+            .strip_suffix(ALLOWED_HOST_SUFFIX)
+            .is_some_and(|name| !name.is_empty() && !name.ends_with('.'))
+}
+
+/// Checks that `signature` is a minisign signature of `setup` by `public_key` whose trusted
+/// comment is exactly `version:<version>`, so an older setup cannot pass for a newer one.
+pub fn verify_setup(
+    setup: &[u8],
+    signature: &[u8],
+    public_key: &PublicKey,
+    version: &Version,
+) -> Result<(), String> {
+    let text =
+        std::str::from_utf8(signature).map_err(|_| "The signature is not text".to_owned())?;
+    let signature = minisign_verify::Signature::decode(text)
+        .map_err(|error| format!("The signature cannot be read: {error}"))?;
+    public_key
+        .verify(setup, &signature, false)
+        .map_err(|error| format!("The setup signature is wrong: {error}"))?;
+    let expected = format!("version:{version}");
+    if signature.trusted_comment().trim() != expected {
+        return Err(format!(
+            "The setup is signed for '{}', not '{expected}'",
+            signature.trusted_comment()
+        ));
+    }
+    Ok(())
+}
 
 /// Where releases come from.
 pub trait ReleaseSource {
-    /// The newest release this program can update to, or `None` when there is none.
-    fn newest(&self) -> Result<Option<Version>, String>;
-    /// Downloads the newest release and has it installed once this program exits.
-    fn apply(&self) -> Result<(), String>;
+    /// The newest published release, or `None` when there is none.
+    fn latest(&self) -> Result<Option<Release>, String>;
+    /// Writes the file at `url` to `destination`, failing once it passes `limit` bytes.
+    fn download(&self, url: &str, destination: &mut dyn Write, limit: u64) -> Result<(), String>;
 }
 
-/// Tells whether a newer release than the running one exists.
+/// Tells whether a newer release than the running one exists, and installs it on request.
 pub struct Checker<S> {
     source: S,
     current: Version,
+    folder: PathBuf,
+    public_key: PublicKey,
 }
 
 impl<S: ReleaseSource> Checker<S> {
-    pub fn new(source: S, current: Version) -> Self {
-        Self { source, current }
+    /// Downloads go to `folder`, and setups must be signed with [`PUBLIC_KEY`].
+    pub fn new(source: S, current: Version, folder: PathBuf) -> Self {
+        let public_key = PublicKey::decode(PUBLIC_KEY).expect("PUBLIC_KEY is a minisign key");
+        Self {
+            source,
+            current,
+            folder,
+            public_key,
+        }
+    }
+
+    /// Accepts setups signed with `public_key` instead of [`PUBLIC_KEY`].
+    pub fn with_public_key(self, public_key: PublicKey) -> Self {
+        Self { public_key, ..self }
     }
 
     /// The newer release, or `None`; a failing source is logged and counts as none.
     pub fn check(&self) -> Option<Version> {
-        match self.source.newest() {
-            Ok(newest) => newest.filter(|newest| *newest > self.current),
+        self.newer().map(|release| release.version)
+    }
+
+    fn newer(&self) -> Option<Release> {
+        match self.source.latest() {
+            Ok(latest) => latest.filter(|release| release.version > self.current),
             Err(error) => {
                 log::warn!("Cannot check for updates: {error}");
                 None
@@ -51,9 +185,97 @@ impl<S: ReleaseSource> Checker<S> {
         }
     }
 
-    /// Downloads the update and has it installed once this program exits.
-    pub fn apply(&self) -> Result<(), String> {
-        self.source.apply()
+    /// Downloads the newer release's setup, verifies it and hands it to `launch`, and returns
+    /// its version. A setup that fails any step is deleted and never launched. The setup
+    /// cannot be changed between its verification and `launch`.
+    pub fn apply(
+        &self,
+        launch: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<Version, String> {
+        let release = self
+            .newer()
+            .ok_or_else(|| "There is no newer release to install".to_owned())?;
+        fs::create_dir_all(&self.folder)
+            .map_err(|error| format!("Cannot create {}: {error}", self.folder.display()))?;
+        remove_downloads(&self.folder);
+        let setup = self.folder.join(setup_name(&release.version));
+        let outcome = self.fetch_verify_and_launch(&release, &setup, launch);
+        if outcome.is_err() {
+            remove_downloads(&self.folder);
+        }
+        outcome.map(|()| release.version)
+    }
+
+    fn fetch_verify_and_launch(
+        &self,
+        release: &Release,
+        setup: &Path,
+        launch: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut signature = Vec::new();
+        self.source
+            .download(
+                &release.signature_url,
+                &mut signature,
+                SIGNATURE_LIMIT_BYTES,
+            )
+            .map_err(|error| format!("Cannot download the signature: {error}"))?;
+        let partial = partial_path(setup);
+        let mut file = File::create(&partial)
+            .map_err(|error| format!("Cannot create {}: {error}", partial.display()))?;
+        self.source
+            .download(&release.setup_url, &mut file, SETUP_LIMIT_BYTES)
+            .map_err(|error| format!("Cannot download the setup: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("Cannot save the setup: {error}"))?;
+        drop(file);
+        fs::rename(&partial, setup).map_err(|error| format!("Cannot save the setup: {error}"))?;
+
+        // The handle denies writes, renames and deletion until the setup has started, so the
+        // bytes verified are the bytes run.
+        let (_lock, bytes) = open_locked(setup)
+            .map_err(|error| format!("Cannot read {}: {error}", setup.display()))?;
+        verify_setup(&bytes, &signature, &self.public_key, &release.version)?;
+        launch(setup)
+    }
+}
+
+fn partial_path(setup: &Path) -> PathBuf {
+    let mut name = setup.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// Opens `path` so that, on Windows, nobody can write, rename or delete it while the handle
+/// lives, and reads it whole.
+fn open_locked(path: &Path) -> io::Result<(File, Vec<u8>)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        options.share_mode(FILE_SHARE_READ);
+    }
+    let mut file = options.open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((file, bytes))
+}
+
+/// Deletes the setups downloaded earlier from `folder`; one still running stays.
+pub fn remove_downloads(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(SETUP_PREFIX) {
+            continue;
+        }
+        if let Err(error) = fs::remove_file(entry.path()) {
+            log::info!("Cannot delete {}: {error}", entry.path().display());
+        }
     }
 }
 
@@ -79,139 +301,135 @@ pub fn watch<S: ReleaseSource>(
     }
 }
 
-/// The quoted path of the Velopack stub that starts the installed program: the file of the
-/// same name one folder above `current\`, so the sign-in entry survives updates.
-pub fn run_command(installed_program: &Path) -> Option<String> {
-    let name = installed_program.file_name()?;
-    let install_folder = installed_program.parent()?.parent()?;
-    if install_folder.as_os_str().is_empty() {
-        return None;
-    }
-    Some(format!("\"{}\"", install_folder.join(name).display()))
-}
-
-/// Closes Connect when it still runs with a debugging port, as Quit would, and returns
-/// whether it did. Velopack ends this program before uninstalling it, so the tray never gets
-/// to close Connect itself. Closing waits at most [`crate::connect::CLOSE_TIMEOUT`].
-pub fn close_unlocked_connect(processes: &mut impl ConnectProcesses) -> io::Result<bool> {
-    let unlocked = processes
-        .running()?
-        .iter()
-        .any(|process| process.debugging_port.is_some());
-    if unlocked {
-        processes.close()?;
-    }
-    Ok(unlocked)
-}
-
-/// The releases of [`REPOSITORY`], read by Velopack from `releases.win.json`.
-pub struct GithubReleases {
-    manager: velopack::UpdateManager,
-}
-
-impl GithubReleases {
-    /// Fails when this program was not installed by Velopack, such as in a development build.
-    pub fn new() -> Result<Self, String> {
-        let source = velopack::sources::GithubSource::new(REPOSITORY, None, false);
-        let manager = velopack::UpdateManager::new(source, None, None)
-            .map_err(|error| format!("Updates are off: {error}"))?;
-        Ok(Self { manager })
-    }
-
-    fn available(&self) -> Result<Option<velopack::UpdateInfo>, String> {
-        match self.manager.check_for_updates() {
-            Ok(velopack::UpdateCheck::UpdateAvailable(update)) => Ok(Some(*update)),
-            Ok(_) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-}
-
-impl ReleaseSource for GithubReleases {
-    fn newest(&self) -> Result<Option<Version>, String> {
-        let Some(update) = self.available()? else {
-            return Ok(None);
-        };
-        Version::parse(&update.TargetFullRelease.Version)
-            .map(Some)
-            .map_err(|error| format!("The release version is not valid: {error}"))
-    }
-
-    fn apply(&self) -> Result<(), String> {
-        let update = self
-            .available()?
-            .ok_or_else(|| "There is no update to apply".to_owned())?;
-        self.manager
-            .download_updates(&update, None)
-            .map_err(|error| format!("Cannot download the update: {error}"))?;
-        self.manager
-            .wait_exit_then_apply_updates(&update, true, true, Vec::<String>::new())
-            .map_err(|error| format!("Cannot start the update: {error}"))
-    }
-}
-
 /// The running version, from `Cargo.toml`.
 pub fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo.toml holds a valid version")
 }
 
-/// Downloads the newest release and starts the Velopack updater, which waits for this program
-/// to exit, installs the release and starts it again. The caller must then quit.
-pub fn apply_and_restart() -> Result<(), String> {
-    Checker::new(GithubReleases::new()?, current_version()).apply()
-}
-
-/// Adds the install and uninstall hooks, which run without any window and well within
-/// Velopack's 30 seconds.
 #[cfg(windows)]
-pub fn with_install_hooks(app: velopack::VelopackApp<'_>) -> velopack::VelopackApp<'_> {
-    app.on_after_install_fast_callback(|_| hooks::installed())
-        .on_before_uninstall_fast_callback(|_| hooks::uninstalling())
-}
-
-/// The hooks only exist on Windows.
-#[cfg(not(windows))]
-pub fn with_install_hooks(app: velopack::VelopackApp<'_>) -> velopack::VelopackApp<'_> {
-    app
-}
+pub use github::{install_update, GithubReleases};
 
 #[cfg(windows)]
-mod hooks {
-    use super::{close_unlocked_connect, run_command, RUN_KEY, RUN_VALUE};
-    use crate::connect::WindowsConnectProcesses;
-    use crate::win32::{registry, shell};
+mod github {
+    use std::io::Write;
+    use std::path::Path;
+    use std::time::Duration;
 
-    pub fn installed() {
-        crate::app::start_logging();
-        let program = match std::env::current_exe() {
-            Ok(program) => program,
-            Err(error) => {
-                log::error!("Cannot find the installed program: {error}");
-                return;
-            }
-        };
-        let Some(command) = run_command(&program) else {
-            log::error!("{} is not in an install folder", program.display());
-            return;
-        };
-        match registry::set_user_string(RUN_KEY, RUN_VALUE, &command) {
-            Ok(()) => log::info!("Dongleless starts at sign-in with {command}"),
-            Err(error) => log::error!("Cannot add the sign-in entry: {error}"),
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    use super::{
+        current_version, is_allowed_url, parse_latest_release, Checker, Release, ReleaseSource,
+        LATEST_RELEASE_URL, SETUP_ARGUMENTS,
+    };
+
+    const MAX_REDIRECTS: usize = 5;
+    const RELEASE_LIMIT_BYTES: u64 = 1024 * 1024;
+    const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+    /// The releases of this repository, over HTTPS with Windows' own TLS and certificates.
+    pub struct GithubReleases {
+        agent: ureq::Agent,
+    }
+
+    impl Default for GithubReleases {
+        fn default() -> Self {
+            Self::new()
         }
     }
 
-    pub fn uninstalling() {
-        crate::app::start_logging();
-        if let Err(error) = registry::delete_user_value(RUN_KEY, RUN_VALUE) {
-            log::error!("Cannot remove the sign-in entry: {error}");
+    impl GithubReleases {
+        pub fn new() -> Self {
+            let tls = TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build();
+            let config = ureq::Agent::config_builder()
+                .tls_config(tls)
+                .https_only(true)
+                // Redirects are followed by hand, so every host is checked.
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_global(Some(TIMEOUT))
+                .user_agent(concat!("Dongleless/", env!("CARGO_PKG_VERSION")))
+                .build();
+            Self {
+                agent: ureq::Agent::new_with_config(config),
+            }
         }
-        shell::close_tray();
-        let mut processes =
-            WindowsConnectProcesses::from_environment(crate::win32::system_processes());
-        match close_unlocked_connect(&mut processes) {
-            Ok(true) => log::info!("Closed Lovense Connect before uninstalling"),
-            Ok(false) => {}
-            Err(error) => log::error!("Cannot close Lovense Connect: {error}"),
+
+        fn get(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+            let mut url = url.to_owned();
+            for _ in 0..=MAX_REDIRECTS {
+                if !is_allowed_url(&url) {
+                    return Err(format!("Refusing to connect to {url}"));
+                }
+                let response = self
+                    .agent
+                    .get(&url)
+                    .header(
+                        "Accept",
+                        "application/vnd.github+json, application/octet-stream",
+                    )
+                    .call()
+                    .map_err(|error| format!("Cannot reach {url}: {error}"))?;
+                let status = response.status();
+                if status.is_redirection() {
+                    url = response
+                        .headers()
+                        .get("location")
+                        .and_then(|location| location.to_str().ok())
+                        .ok_or_else(|| format!("{url} redirects nowhere"))?
+                        .to_owned();
+                    continue;
+                }
+                if !status.is_success() {
+                    return Err(format!("{url} answered {status}"));
+                }
+                return Ok(response);
+            }
+            Err(format!("{url} redirects too often"))
         }
+    }
+
+    impl ReleaseSource for GithubReleases {
+        fn latest(&self) -> Result<Option<Release>, String> {
+            let body = self
+                .get(LATEST_RELEASE_URL)?
+                .into_body()
+                .into_with_config()
+                .limit(RELEASE_LIMIT_BYTES)
+                .read_to_vec()
+                .map_err(|error| format!("Cannot read the latest release: {error}"))?;
+            parse_latest_release(&body)
+        }
+
+        fn download(
+            &self,
+            url: &str,
+            destination: &mut dyn Write,
+            limit: u64,
+        ) -> Result<(), String> {
+            let mut body = self
+                .get(url)?
+                .into_body()
+                .into_with_config()
+                .limit(limit)
+                .reader();
+            std::io::copy(&mut body, destination)
+                .map(drop)
+                .map_err(|error| format!("Cannot download {url}: {error}"))
+        }
+    }
+
+    /// Downloads, verifies and starts the newer release's setup from `folder`. The caller
+    /// must then quit, so the setup can replace the program.
+    pub fn install_update(folder: &Path) -> Result<super::Version, String> {
+        let checker = Checker::new(GithubReleases::new(), current_version(), folder.to_owned());
+        checker.apply(|setup| {
+            let arguments: Vec<String> = SETUP_ARGUMENTS.map(str::to_owned).to_vec();
+            let directory = setup.parent().unwrap_or(folder);
+            crate::win32::launch_detached(setup, &arguments, directory)
+                .map_err(|error| format!("Cannot start {}: {error}", setup.display()))
+        })
     }
 }

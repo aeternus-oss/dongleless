@@ -1009,10 +1009,8 @@ fn an_expression_the_page_rejects_is_a_debugger_error() {
 
 #[test]
 fn a_port_nobody_listens_on_is_a_debugger_error() {
-    let port = {
-        let closed = TcpListener::bind("127.0.0.1:0").expect("a free port");
-        closed.local_addr().expect("an address").port()
-    };
+    // Binding port 0 picks another port, so no test running in parallel can listen on it.
+    let port = 0;
 
     assert!(CdpDebugger.pages(port).is_err());
     assert!(CdpDebugger

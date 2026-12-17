@@ -5,3 +5,5 @@ error = Something went wrong. Close Lovense Connect, wait a few seconds and open
 quit = Quit
 update_available = Update available: install it and restart
 update_restart = Updating. Dongleless restarts by itself.
+welcome_title = Welcome to Dongleless
+welcome = Dongleless is running next to the clock. Now open Lovense Connect.

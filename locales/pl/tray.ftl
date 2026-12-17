@@ -6,3 +6,5 @@ error = Coś poszło nie tak. Zamknij Lovense Connect, poczekaj kilka sekund i o
 quit = Zakończ
 update_available = Dostępna aktualizacja: zainstaluj i uruchom ponownie
 update_restart = Trwa aktualizacja. Dongleless uruchomi się ponownie sam.
+welcome_title = Witamy w Dongleless
+welcome = Dongleless działa obok zegara. Teraz otwórz Lovense Connect.

@@ -352,3 +352,34 @@ fn inspect_connect_fails_without_local_app_data() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("LOCALAPPDATA is not set"));
 }
+
+#[test]
+fn markers_split_across_read_chunks_are_still_found() {
+    let root = TempDir::new().unwrap();
+    let chunk = inspect::READ_CHUNK_BYTES;
+    let mut executable = vec![b'x'; chunk - 6];
+    executable.extend(version_resource(5, 6, 7, 8));
+    executable.resize(3 * chunk - 10, b'y');
+    executable.extend(FUSE_SENTINEL);
+    executable.extend([1, 2]);
+    executable.extend(b"10");
+    executable.resize(4 * chunk + 3, b'z');
+    let folder = install_connect(root.path(), &executable);
+
+    let report = parsed_report(&folder);
+
+    assert_eq!(report["version"], "5.6.7.8");
+    assert_eq!(report["electron"]["fuse_wire"], "10");
+    assert_eq!(report["electron"]["fuses"]["RunAsNode"], "enabled");
+}
+
+#[test]
+fn a_marker_at_the_very_end_without_its_data_is_ignored() {
+    let root = TempDir::new().unwrap();
+    let mut executable = vec![b'x'; inspect::READ_CHUNK_BYTES - 1];
+    executable.extend(&0xFEEF_04BD_u32.to_le_bytes());
+    executable.extend([0, 0, 1]);
+    let folder = install_connect(root.path(), &executable);
+
+    assert_eq!(parsed_report(&folder)["version"], Value::Null);
+}

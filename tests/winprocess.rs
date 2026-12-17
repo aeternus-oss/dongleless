@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dongleless::win32::{
     CommandLineQuery, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, Handle,
-    Kernel, ProcessInfo, ProcessSystem, WAIT_OBJECT_0, WAIT_TIMEOUT, WindowsProcessApi,
+    Kernel, ProcessInfo, ProcessSystem, WAIT_OBJECT_0, WAIT_TIMEOUT, WatchedProcess,
+    WindowsProcessApi, canonical_path, without_verbatim_prefix,
 };
 
 enum Opened {
@@ -305,4 +306,62 @@ fn unsafe_code_lives_only_in_the_win32_module() {
             path.display()
         );
     }
+}
+
+#[test]
+fn a_watched_process_is_running_until_it_exits_and_its_handle_is_closed_once() {
+    let mut kernel =
+        FakeKernel::new(&[(7, "Lovense_Connect.exe")]).with(|kernel| kernel.stubborn = pids(&[7]));
+    {
+        let mut watch = WatchedProcess::open_with(&mut kernel, 7).expect("an open process");
+        assert!(watch.is_running());
+        assert!(watch.is_running());
+        watch.kernel_mut().stubborn.clear();
+        assert!(!watch.is_running());
+    }
+    assert!(kernel.open_handles.is_empty());
+}
+
+#[test]
+fn watching_a_gone_or_protected_process_fails_with_a_matching_kind() {
+    let mut kernel = FakeKernel::new(&[(2, "b.exe")]).with(|kernel| kernel.denied = pids(&[2]));
+
+    let gone = WatchedProcess::open_with(&mut kernel, 3)
+        .err()
+        .expect("an error");
+    assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    let denied = WatchedProcess::open_with(&mut kernel, 2)
+        .err()
+        .expect("an error");
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(kernel.open_handles.is_empty());
+}
+
+#[test]
+fn canonical_paths_drop_the_verbatim_prefix() {
+    assert_eq!(
+        without_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\A\Lovense")),
+        PathBuf::from(r"C:\Users\A\Lovense")
+    );
+    assert_eq!(
+        without_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\Connect")),
+        PathBuf::from(r"\\server\share\Connect")
+    );
+    assert_eq!(
+        without_verbatim_prefix(PathBuf::from(r"C:\Plain")),
+        PathBuf::from(r"C:\Plain")
+    );
+}
+
+#[test]
+fn canonical_path_resolves_parent_steps_and_fails_for_a_missing_path() {
+    let root = tempfile::TempDir::new().unwrap();
+    let inner = root.path().join("Connect");
+    std::fs::create_dir(&inner).unwrap();
+
+    let canonical = canonical_path(&inner.join("..").join("Connect")).expect("a canonical path");
+
+    assert_eq!(canonical, canonical_path(&inner).unwrap());
+    assert!(!canonical.to_string_lossy().starts_with(r"\\?\"));
+    assert!(canonical_path(&root.path().join("missing")).is_err());
 }

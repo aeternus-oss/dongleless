@@ -1,10 +1,10 @@
-//! Find, inspect, kill, wait for and launch Windows processes.
+//! Find, inspect, watch, kill, wait for and launch Windows processes.
 //!
 //! The process logic runs on a [`Kernel`], so tests drive it with a fake. The real
 //! kernel lives behind `cfg(windows)` and is the only `unsafe` code in the crate.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const ERROR_ACCESS_DENIED: u32 = 5;
@@ -64,6 +64,102 @@ pub trait ProcessSystem {
     fn kill(&mut self, pid: u32) -> io::Result<bool>;
     /// Waits up to `timeout` in total and returns the pids still alive.
     fn wait_gone(&mut self, pids: &[u32], timeout: Duration) -> Vec<u32>;
+}
+
+impl<K: Kernel + ?Sized> Kernel for &mut K {
+    fn last_error(&self) -> u32 {
+        (**self).last_error()
+    }
+    fn snapshot_processes(&mut self) -> Option<Handle> {
+        (**self).snapshot_processes()
+    }
+    fn first_process(&mut self, snapshot: Handle) -> Option<ProcessInfo> {
+        (**self).first_process(snapshot)
+    }
+    fn next_process(&mut self, snapshot: Handle) -> Option<ProcessInfo> {
+        (**self).next_process(snapshot)
+    }
+    fn open_process(&mut self, access: u32, pid: u32) -> Option<Handle> {
+        (**self).open_process(access, pid)
+    }
+    fn close_handle(&mut self, handle: Handle) {
+        (**self).close_handle(handle);
+    }
+    fn image_name(&mut self, process: Handle) -> Option<String> {
+        (**self).image_name(process)
+    }
+    fn terminate(&mut self, process: Handle) -> bool {
+        (**self).terminate(process)
+    }
+    fn wait(&mut self, handle: Handle, milliseconds: u32) -> u32 {
+        (**self).wait(handle, milliseconds)
+    }
+    fn query_command_line(&mut self, process: Handle, buffer_bytes: usize) -> CommandLineQuery {
+        (**self).query_command_line(process, buffer_bytes)
+    }
+    fn split_command_line(&mut self, text: &str) -> Option<Vec<String>> {
+        (**self).split_command_line(text)
+    }
+}
+
+/// A held handle to one process, so that checking whether it still runs needs no snapshot.
+pub struct WatchedProcess<K: Kernel> {
+    kernel: K,
+    handle: Handle,
+}
+
+impl<K: Kernel> WatchedProcess<K> {
+    /// Opens `pid` for waiting. A gone process gives `NotFound`, a protected one
+    /// `PermissionDenied`.
+    pub fn open_with(mut kernel: K, pid: u32) -> io::Result<Self> {
+        match kernel.open_process(SYNCHRONIZE, pid) {
+            Some(handle) => Ok(Self { kernel, handle }),
+            None => {
+                let error = kernel.last_error();
+                let kind = match error {
+                    ERROR_INVALID_PARAMETER => io::ErrorKind::NotFound,
+                    ERROR_ACCESS_DENIED => io::ErrorKind::PermissionDenied,
+                    _ => io::ErrorKind::Other,
+                };
+                Err(io::Error::new(
+                    kind,
+                    format!("Cannot watch process {pid}: error {error}"),
+                ))
+            }
+        }
+    }
+
+    /// `true` while the process has not exited. Never blocks.
+    pub fn is_running(&mut self) -> bool {
+        self.kernel.wait(self.handle, 0) == WAIT_TIMEOUT
+    }
+
+    pub fn kernel_mut(&mut self) -> &mut K {
+        &mut self.kernel
+    }
+}
+
+impl<K: Kernel> Drop for WatchedProcess<K> {
+    fn drop(&mut self) {
+        self.kernel.close_handle(self.handle);
+    }
+}
+
+/// `path` with `..`, `.` and links resolved, in the plain form Windows shows (no `\\?\`).
+pub fn canonical_path(path: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(without_verbatim_prefix)
+}
+
+/// Turns `\\?\C:\x` into `C:\x` and `\\?\UNC\server\x` into `\\server\x`.
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 pub struct WindowsProcessApi<K: Kernel> {
@@ -219,7 +315,30 @@ pub fn launch_detached(exe: &Path, arguments: &[String], directory: &Path) -> io
 }
 
 #[cfg(windows)]
-pub use system::{SystemKernel, system_processes};
+pub use system::{SystemKernel, set_efficiency_mode, system_processes};
+
+/// A held handle to one live process, checked without a process snapshot.
+#[cfg(windows)]
+pub struct ProcessWatch(std::cell::RefCell<WatchedProcess<SystemKernel>>);
+
+#[cfg(windows)]
+impl ProcessWatch {
+    pub fn open(pid: u32) -> io::Result<ProcessWatch> {
+        WatchedProcess::open_with(SystemKernel::default(), pid)
+            .map(|watched| ProcessWatch(std::cell::RefCell::new(watched)))
+    }
+
+    /// `true` while the process has not exited. Never blocks.
+    pub fn is_running(&self) -> bool {
+        self.0.borrow_mut().is_running()
+    }
+}
+
+/// Waits up to `timeout` for `pid` to exit; `true` once it is gone.
+#[cfg(windows)]
+pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    system_processes().wait_gone(&[pid], timeout).is_empty()
+}
 
 #[cfg(windows)]
 mod system {
@@ -227,6 +346,7 @@ mod system {
     use windows_sys::Wdk::System::Threading::{
         NtQueryInformationProcess, ProcessCommandLineInformation,
     };
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING,
     };
@@ -235,8 +355,10 @@ mod system {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, QueryFullProcessImageNameW, TerminateProcess,
-        WaitForSingleObject,
+        GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, QueryFullProcessImageNameW,
+        SetProcessInformation, TerminateProcess, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -244,6 +366,30 @@ mod system {
     const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
     const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
     const LONG_PATH: usize = 32768;
+    const IMAGE_NAME_START: usize = 512;
+
+    /// Asks Windows to run this process with EcoQoS (efficiency mode).
+    pub fn set_efficiency_mode() -> std::io::Result<()> {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `state`
+        // is a valid PROCESS_POWER_THROTTLING_STATE and the size passed is its exact size.
+        let applied = unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                std::ptr::from_ref(&state).cast(),
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        };
+        if applied == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
 
     pub fn system_processes() -> WindowsProcessApi<SystemKernel> {
         WindowsProcessApi::new(SystemKernel::default())
@@ -329,24 +475,30 @@ mod system {
         }
 
         fn image_name(&mut self, process: Handle) -> Option<String> {
-            let mut buffer = vec![0u16; LONG_PATH];
-            let mut size = LONG_PATH as u32;
-            // SAFETY: `buffer` holds `size` writable UTF-16 units and `size` is a valid u32;
-            // the handle is an open process handle with query access.
-            let found = unsafe {
-                QueryFullProcessImageNameW(
-                    process as HANDLE,
-                    PROCESS_NAME_WIN32,
-                    buffer.as_mut_ptr(),
-                    &mut size,
-                )
-            };
-            if found == 0 {
+            let mut capacity = IMAGE_NAME_START;
+            loop {
+                let mut buffer = vec![0u16; capacity];
+                let mut size = capacity as u32;
+                // SAFETY: `buffer` holds `size` writable UTF-16 units and `size` is a valid
+                // u32; the handle is an open process handle with query access.
+                let found = unsafe {
+                    QueryFullProcessImageNameW(
+                        process as HANDLE,
+                        PROCESS_NAME_WIN32,
+                        buffer.as_mut_ptr(),
+                        &mut size,
+                    )
+                };
+                if found != 0 {
+                    let length = (size as usize).min(buffer.len());
+                    return Some(String::from_utf16_lossy(&buffer[..length]));
+                }
                 self.capture_error();
-                return None;
+                if self.error != ERROR_INSUFFICIENT_BUFFER || capacity >= LONG_PATH {
+                    return None;
+                }
+                capacity = (capacity * 4).min(LONG_PATH);
             }
-            let length = (size as usize).min(buffer.len());
-            Some(String::from_utf16_lossy(&buffer[..length]))
         }
 
         fn terminate(&mut self, process: Handle) -> bool {

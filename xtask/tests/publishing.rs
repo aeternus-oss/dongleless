@@ -9,6 +9,7 @@ use support::{all_workflows, collapse_whitespace, read};
 
 const READMES: [&str; 2] = ["README.md", "README.es.md"];
 const POLICY_HEADING: &str = "## Code signing policy";
+const SPANISH_POLICY_HEADING: &str = "## Política de firma de código";
 const ENGLISH_PRIVACY: &str = "Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates.";
 const SPANISH_PRIVACY: &str = "Dongleless no recopila ningún dato; solo se comunica con Lovense Connect en 127.0.0.1 y con GitHub para buscar y descargar actualizaciones.";
 const STABLE_CHECKS: [&str; 3] = ["zizmor", "build", "secrets"];
@@ -108,10 +109,14 @@ fn ruleset() -> String {
 
 #[test]
 fn each_readme_has_the_code_signing_policy_and_the_privacy_sentence() {
-    for (readme, privacy) in READMES.iter().zip([ENGLISH_PRIVACY, SPANISH_PRIVACY]) {
+    let expected = [
+        (POLICY_HEADING, ENGLISH_PRIVACY),
+        (SPANISH_POLICY_HEADING, SPANISH_PRIVACY),
+    ];
+    for (readme, (heading, privacy)) in READMES.iter().zip(expected) {
         let text = read(readme);
-        assert!(text.lines().any(|line| line == POLICY_HEADING), "{readme}");
-        let policy = collapse_whitespace(&section(&text, POLICY_HEADING));
+        assert!(text.lines().any(|line| line == heading), "{readme}");
+        let policy = collapse_whitespace(&section(&text, heading));
         assert!(policy.contains(privacy), "{readme}");
     }
 }
@@ -126,7 +131,7 @@ fn the_english_policy_names_the_maintainer_in_every_role() {
 
 #[test]
 fn the_spanish_policy_names_the_maintainer_in_every_role() {
-    let policy = section(&read("README.es.md"), POLICY_HEADING).to_lowercase();
+    let policy = section(&read("README.es.md"), SPANISH_POLICY_HEADING).to_lowercase();
     for role in ["autor", "revisor", "aprobador", "mantenedor"] {
         assert!(policy.contains(role), "{role}");
     }

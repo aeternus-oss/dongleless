@@ -7,3 +7,6 @@ update_available = Actualización disponible: instalar y reiniciar
 update_restart = Actualizando. Dongleless se reinicia solo.
 welcome_title = Te damos la bienvenida a Dongleless
 welcome = Dongleless se está ejecutando junto al reloj. Ahora abre Lovense Connect.
+welcome-overflow-hint = En Windows 11 el icono puede estar oculto bajo ^, junto al reloj. Puedes arrastrarlo a la barra de tareas.
+already-running-title = Dongleless ya se está ejecutando
+already-running-body = Busca su icono junto al reloj. En Windows 11 puede estar oculto bajo ^.

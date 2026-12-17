@@ -26,6 +26,7 @@ FUSE_STATES = {"0": "disabled", "1": "enabled", "r": "removed"}
 VERSION_SIGNATURE = struct.pack("<I", 0xFEEF04BD)
 ASAR_HEADER_LIMIT = 64 * 1024 * 1024
 SERIAL_HINT = "serial"
+ELECTRON_LICENSE = "LICENSE.electron.txt"
 NO_PORT_HINT = (
     "Connect has no debugging port. Start Dongleless, which restarts Connect once with one, "
     "then run inspect-connect again."
@@ -97,7 +98,7 @@ def _file_part(folder: Path) -> dict:
         return {"version": None, "electron": f"unreadable: {error}", "serial_hints": _serial_hints(folder)}
     return {
         "version": _file_version(executable),
-        "electron": _fuses(executable),
+        "electron": _electron(executable, folder),
         "serial_hints": _serial_hints(folder),
     }
 
@@ -111,13 +112,21 @@ def _file_version(executable: bytes) -> str | None:
     return f"{most >> 16}.{most & 0xFFFF}.{least >> 16}.{least & 0xFFFF}"
 
 
-def _fuses(executable: bytes) -> dict | str:
+def _electron(executable: bytes, folder: Path) -> dict | str:
+    """The fuses, or what the folder says: Electron older than 12 carries none."""
+    fuses = _fuses(executable)
+    if fuses is not None:
+        return fuses
+    return "Electron without fuses" if (folder / ELECTRON_LICENSE).is_file() else "not Electron"
+
+
+def _fuses(executable: bytes) -> dict | None:
     start = executable.find(FUSE_SENTINEL)
     if start < 0:
-        return "not Electron"
+        return None
     header = start + len(FUSE_SENTINEL)
     if len(executable) < header + 2:
-        return "not Electron"
+        return None
     version, length = executable[header], executable[header + 1]
     wire = executable[header + 2 : header + 2 + length].decode("ascii", errors="replace")
     fuses = {

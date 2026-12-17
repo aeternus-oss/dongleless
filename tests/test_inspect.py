@@ -177,3 +177,12 @@ def test_serial_hints_include_files_inside_app_asar(tmp_path):
     report = inspect.inspect_connect(FakeProcesses(), FakeDebugger(), tmp_path)
 
     assert report["serial_hints"] == ["app.asar/node_modules/serialport/package.json"]
+
+
+def test_an_electron_older_than_fuses_is_still_reported_as_electron(tmp_path):
+    folder = install_connect(tmp_path, b"MZ no sentinel")
+    (folder / "LICENSE.electron.txt").write_bytes(b"")
+
+    report = inspect.inspect_connect(FakeProcesses(), FakeDebugger(), tmp_path)
+
+    assert report["electron"] == "Electron without fuses"

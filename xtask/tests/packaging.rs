@@ -6,14 +6,12 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 9] = [
-    "fluent-bundle",
+const PROGRAM_CRATES: [&str; 7] = [
     "log",
     "minisign-verify",
     "semver",
     "serde_json",
     "tungstenite",
-    "unic-langid",
     "ureq",
     "windows-sys",
 ];
@@ -292,4 +290,56 @@ fn the_recreate_tool_and_the_registry_writer_are_gone() {
         assert!(!support::root().join(path).exists(), "{path} still exists");
     }
     assert!(!read("Cargo.toml").contains("Win32_System_Registry"));
+}
+
+#[test]
+fn the_windows_program_links_the_c_runtime_statically() {
+    let config = collapse_whitespace(&read(".cargo/config.toml"));
+    assert!(config.contains(
+        "[target.x86_64-pc-windows-msvc] rustflags = [\"-C\", \"target-feature=+crt-static\"]"
+    ));
+}
+
+#[test]
+fn the_icon_holds_every_size_from_16_to_256_pixels() {
+    let icon = std::fs::read(support::root().join("assets/dongleless.ico")).expect("the icon");
+    assert_eq!(icon[..4], [0, 0, 1, 0], "not an icon file");
+    let count = usize::from(u16::from_le_bytes([icon[4], icon[5]]));
+    let sizes: Vec<u32> = (0..count)
+        .map(|entry| match icon[6 + 16 * entry] {
+            0 => 256,
+            width => u32::from(width),
+        })
+        .collect();
+    assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
+}
+
+#[test]
+fn the_manifest_declares_what_windows_needs() {
+    let manifest = read("assets/dongleless.manifest");
+    for wanted in [
+        ">PerMonitorV2<",
+        "level=\"asInvoker\"",
+        "name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"",
+        "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
+        ">UTF-8</activeCodePage>",
+        ">true</longPathAware>",
+    ] {
+        assert!(manifest.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn the_resources_name_dongleless_and_take_the_version_from_the_build() {
+    let script = read("assets/dongleless.rc");
+    for wanted in [
+        "1 ICON \"dongleless.ico\"",
+        "1 24 \"dongleless.manifest\"",
+        "VALUE \"ProductName\", \"Dongleless\"",
+        "VALUE \"FileDescription\", \"Dongleless\"",
+        "FILEVERSION VERSION_NUMBERS",
+        "VALUE \"ProductVersion\", VERSION_TEXT",
+    ] {
+        assert!(script.contains(wanted), "{wanted}");
+    }
 }

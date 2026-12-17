@@ -1,5 +1,6 @@
-//! Checks that the build workflow builds the program, packs it with Velopack, installs it and
-//! publishes every release asset with its checksum, SBOM and attestation.
+//! Checks that the build workflow builds the program, builds the Inno Setup setup, installs, runs
+//! and uninstalls it, signs it on tags and publishes every release asset with its checksum,
+//! signature, SBOM and attestation.
 
 mod support;
 
@@ -38,26 +39,48 @@ fn no_driver_is_shipped_or_set_up() {
 }
 
 #[test]
-fn inno_setup_and_the_installer_folder_are_gone() {
-    // Untracked leftovers such as `installer/__pycache__/` may stay in a checkout.
-    let mut leftovers = Vec::new();
-    let folder = root().join("installer");
-    if folder.exists() {
-        support::collect_files(&folder, &mut leftovers);
-    }
-    leftovers.retain(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == "iss" || extension == "ps1")
-    });
-    assert!(leftovers.is_empty(), "{leftovers:?}");
-    let lowered = workflow().to_lowercase();
-    for stale in ["iscc", "inno", "installer/", ".iss", "innosetup"] {
+fn the_workflow_has_iscc_and_minisign_and_no_vpk() {
+    let workflow = workflow();
+    let lowered = workflow.to_lowercase();
+    assert!(lowered.contains("iscc"));
+    assert!(lowered.contains("minisign"));
+    for stale in [
+        "vpk",
+        "velopack",
+        "dotnet",
+        "releases.win.json",
+        "nupkg",
+        "win-setup",
+    ] {
         assert!(!lowered.contains(stale), "{stale}");
     }
-    for tag in support::locale_tags() {
-        let source = root().join("locales").join(&tag).join("installer.ftl");
-        assert!(!source.exists(), "{}", source.display());
-    }
+}
+
+#[test]
+fn ci_fetches_a_hash_checked_inno_setup_and_builds_the_setup_with_the_release_version() {
+    let workflow = workflow();
+    let fetch = collapse_whitespace(&run_block_with(&workflow, "fetch-innosetup.ps1"));
+    assert!(
+        fetch.contains(
+            "./installer/fetch-innosetup.ps1 -Destination \"$env:RUNNER_TEMP\\innosetup\""
+        ),
+        "{fetch}"
+    );
+    let build = collapse_whitespace(&run_block_with(&workflow, "ISCC.exe"));
+    assert!(
+        build.contains(
+            "& \"$env:RUNNER_TEMP\\innosetup\\ISCC.exe\" \"/DAppVersion=$env:APP_VERSION\" installer/dongleless.iss"
+        ),
+        "{build}"
+    );
+    assert!(
+        build.contains("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"),
+        "{build}"
+    );
+    let program = workflow.find("cargo build --release").unwrap();
+    let fetched = workflow.find("fetch-innosetup.ps1").unwrap();
+    let compiled = workflow.find("ISCC.exe").unwrap();
+    assert!(program < fetched && fetched < compiled);
 }
 
 #[test]
@@ -68,7 +91,7 @@ fn workflow_builds_on_pull_requests_and_releases_tags() {
         .any(|line| line.starts_with("  pull_request:")));
     assert!(collapse_whitespace(&workflow).contains("tags: - \"v*\""));
     assert!(workflow.contains("runs-on: windows-"));
-    assert!(workflow.contains("vpk pack"));
+    assert!(workflow.contains("installer/dongleless.iss"));
     assert!(workflow.contains("actions/upload-artifact"));
     assert!(workflow.contains("if: startsWith(github.ref, 'refs/tags/v')"));
 }
@@ -92,58 +115,6 @@ fn workflow_reads_the_version_from_cargo_toml() {
 }
 
 #[test]
-fn an_earlier_velopack_release_is_downloaded_before_packing_when_one_exists() {
-    let workflow = workflow();
-    let download = workflow
-        .find("vpk download github")
-        .expect("the workflow runs vpk download github");
-    let pack = workflow
-        .find("vpk pack")
-        .expect("the workflow runs vpk pack");
-    assert!(download < pack);
-    let block = collapse_whitespace(&run_block_with(&workflow, "vpk download github"));
-    assert!(block.contains("releases.win.json"), "{block}");
-    assert!(block.contains("--repoUrl"), "{block}");
-    assert!(block.contains("--channel win"), "{block}");
-    assert!(
-        block.contains("No earlier Velopack release"),
-        "the first Velopack release has none to download: {block}"
-    );
-}
-
-#[test]
-fn vpk_pack_builds_a_per_user_setup_with_a_start_menu_entry_from_the_cargo_binary() {
-    let block = collapse_whitespace(&run_block_with(&workflow(), "vpk pack"));
-    for option in [
-        "--packId Dongleless",
-        "--packTitle Dongleless",
-        "--packVersion $env:APP_VERSION",
-        "--mainExe Dongleless.exe",
-        "--channel win",
-        "--shortcuts StartMenuRoot",
-        "--noPortable",
-    ] {
-        assert!(block.contains(option), "{option} is missing from {block}");
-    }
-    assert!(!block.contains("--msi"), "{block}");
-    let manifest = collapse_whitespace(&read("Cargo.toml"));
-    assert!(manifest.contains("[[bin]] name = \"Dongleless\""));
-}
-
-#[test]
-fn the_package_carries_the_license_texts() {
-    let workflow = workflow();
-    assert!(workflow.contains("THIRD_PARTY_NOTICES.txt"));
-    let stage = collapse_whitespace(&run_block_with(&workflow, "THIRD_PARTY_NOTICES.txt"));
-    assert!(stage.contains("THIRD_PARTY_NOTICES.md"), "{stage}");
-    assert!(
-        stage.contains("Copy-Item LICENSE (Join-Path $package 'LICENSE.txt')"),
-        "THIRD_PARTY_NOTICES.txt refers to the MIT license: {stage}"
-    );
-    assert!(stage.contains("Dongleless.exe"), "{stage}");
-}
-
-#[test]
 fn license_texts_are_collected_with_cargo_about() {
     let workflow = workflow();
     assert!(workflow.contains("cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md"));
@@ -161,42 +132,50 @@ fn repository_carries_licence_notices_and_user_instructions() {
     assert!(readme.contains("SmartScreen") && readme.to_lowercase().contains("not affiliated"));
 }
 
-#[test]
-fn ci_installs_the_setup_silently_and_runs_the_installed_program_for_its_version() {
-    let workflow = workflow();
-    let block = collapse_whitespace(&run_block_with(&workflow, "--silent"));
-    assert!(block.contains("Dongleless-win-Setup.exe"), "{block}");
-    assert!(
-        block.contains("Join-Path $env:LOCALAPPDATA 'Dongleless\\current\\Dongleless.exe'"),
-        "{block}"
-    );
-    assert!(block.contains("'--version'"), "{block}");
-    assert!(block.contains("Stop-Process"), "{block}");
-    assert!(
-        block.contains("'Dongleless\\current\\LICENSE.txt'"),
-        "{block}"
-    );
-    assert!(
-        block.contains("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
-        "{block}"
-    );
-    assert!(block.contains("HKCU:"), "{block}");
-    assert!(!workflow.contains("ProgramFiles"));
-    assert!(!workflow.contains("-ArgumentList not-a-command"));
+/// The text of the step that installs, runs and uninstalls the setup.
+fn install_block() -> String {
+    collapse_whitespace(&run_block_with(&workflow(), "/VERYSILENT"))
 }
 
 #[test]
-fn ci_starts_the_tray_through_the_stub_the_sign_in_entry_names() {
-    let block = collapse_whitespace(&run_block_with(&workflow(), "--silent"));
+fn ci_installs_the_setup_silently_per_user_and_checks_its_files_shortcuts_and_sign_in_entry() {
+    let block = install_block();
+    for wanted in [
+        "$quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')",
+        "Start-Process \"dist/Dongleless-Setup-$env:APP_VERSION.exe\"",
+        "if ($setup.ExitCode -ne 0)",
+        "$folder = Join-Path $env:LOCALAPPDATA 'Programs\\Dongleless'",
+        "(Join-Path $folder 'LICENSE.txt')",
+        "(Join-Path $folder 'THIRD_PARTY_NOTICES.txt')",
+        "'Microsoft\\Windows\\Start Menu\\Programs\\Dongleless.lnk'",
+        "[Environment]::GetFolderPath('Desktop')",
+        "$runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+        "if ($entry -ne ('\"' + $installed + '\"'))",
+    ] {
+        assert!(block.contains(wanted), "{wanted} is missing from {block}");
+    }
+    let workflow = workflow();
+    assert!(!workflow.contains("ProgramFiles"));
+    assert!(!workflow.contains("\\current\\"));
+}
+
+#[test]
+fn ci_runs_the_tray_and_the_version_then_uninstalls_and_checks_what_stays() {
+    let block = install_block();
     let order = [
-        "$stub = Join-Path $env:LOCALAPPDATA 'Dongleless\\Dongleless.exe'",
-        "Test-Path $path",
-        "if ($entry -ne ('\"' + $stub + '\"'))",
-        "Start-Process $stub",
-        "Where-Object { $_.Path -eq $installed }",
-        "throw \"The stub did not start $installed within 30 seconds\"",
-        "Stop-Process -Force",
-        "'--version'",
+        "throw \"The silent setup did not start $installed within 30 seconds\"",
+        "Start-Process $installed -ArgumentList '--version'",
+        "if ($printed -ne $env:APP_VERSION)",
+        "$data = Join-Path $env:LOCALAPPDATA 'Dongleless'",
+        "Set-Content -Path $marker",
+        "Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString",
+        "Start-Process $uninstaller -ArgumentList ($quiet",
+        "if ($uninstall.ExitCode -ne 0)",
+        "if (Test-Path $uninstallKey) { throw",
+        "throw 'The uninstaller left Dongleless running'",
+        "foreach ($path in $installed, $startMenu, $desktop) { if (Test-Path $path) { throw",
+        "throw 'The uninstaller left the sign-in entry'",
+        "if (-not (Test-Path $marker)) { throw",
     ];
     let mut from = 0;
     for step in order {
@@ -205,15 +184,10 @@ fn ci_starts_the_tray_through_the_stub_the_sign_in_entry_names() {
             .unwrap_or_else(|| panic!("{step} is missing or out of order in {block}"));
         from += found + step.len();
     }
-}
-
-#[test]
-fn the_stub_has_the_name_of_the_program_the_hook_starts() {
-    // Velopack names the stub after --packTitle; the install hook points the sign-in entry at
-    // the install folder's copy of the running program's file name.
-    let block = collapse_whitespace(&run_block_with(&workflow(), "vpk pack"));
-    assert!(block.contains("--packTitle Dongleless "), "{block}");
-    assert!(block.contains("--mainExe Dongleless.exe "), "{block}");
+    assert!(
+        !block.contains("Stop-Process"),
+        "the uninstaller quits the tray: {block}"
+    );
 }
 
 #[test]
@@ -230,18 +204,56 @@ fn a_prerelease_tag_is_never_released() {
     );
 }
 
+/// The text of the step named `name` in `job`, up to the next step.
+fn step(job: &str, name: &str) -> String {
+    let marker = format!("      - name: {name}\n");
+    let (_, rest) = job
+        .split_once(&marker)
+        .unwrap_or_else(|| panic!("no step named {name}"));
+    rest.split("\n      - ").next().unwrap().to_string()
+}
+
 #[test]
-fn the_staged_feed_lists_only_the_assets_of_this_version() {
-    let block = collapse_whitespace(&run_block_with(&workflow(), "$feed.Assets"));
-    for name in [
-        "releases.win.json",
-        "assets.win.json",
-        "RELEASES",
-        "Dongleless-win-Setup.exe",
+fn a_tag_signs_the_setup_with_the_programs_minisign_key_or_fails() {
+    let workflow = workflow();
+    let build = job(&workflow, "build");
+    let signing = step(&build, "Sign the setup with minisign");
+    assert!(
+        signing.contains("        if: startsWith(github.ref, 'refs/tags/v')\n"),
+        "{signing}"
+    );
+    assert!(
+        signing.contains("MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}"),
+        "{signing}"
+    );
+    assert!(
+        signing.contains("MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}"),
+        "{signing}"
+    );
+    let flat = collapse_whitespace(&signing);
+    for wanted in [
+        "if ([string]::IsNullOrWhiteSpace($env:MINISIGN_KEY)) { throw",
+        "cargo run --locked -p xtask -- sign-setup \"dist/Dongleless-Setup-$env:APP_VERSION.exe\" $env:APP_VERSION",
+        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+        "Test-Path \"dist/Dongleless-Setup-$env:APP_VERSION.exe.minisig\"",
     ] {
-        assert!(block.contains(name), "{name} is not staged: {block}");
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
     }
-    assert!(block.contains("$_.Version -eq $env:APP_VERSION"), "{block}");
+    let tested = build.find("/VERYSILENT").unwrap();
+    let signed = build.find("sign-setup").unwrap();
+    let uploaded = build.find("actions/upload-artifact").unwrap();
+    assert!(tested < signed && signed < uploaded);
+}
+
+#[test]
+fn secrets_reach_only_the_signing_step() {
+    let workflow = workflow();
+    let signing = step(&job(&workflow, "build"), "Sign the setup with minisign");
+    assert_eq!(
+        workflow.matches("secrets.").count(),
+        signing.matches("secrets.").count()
+    );
+    assert!(!workflow.contains("secrets: inherit"));
 }
 
 #[test]
@@ -351,7 +363,7 @@ fn build_job_reads_only_and_runs_on_windows_2025() {
 #[test]
 fn the_build_job_publishes_nothing() {
     let build = job(&workflow(), "build");
-    for publishing in ["gh release", "vpk upload", "attest-build-provenance"] {
+    for publishing in ["gh release", "attest-build-provenance"] {
         assert!(!build.contains(publishing), "{publishing}");
     }
 }
@@ -378,28 +390,48 @@ fn release_publishes_checksums_sbom_and_provenance_with_instructions() {
     assert!(release.contains("if: github.event.repository.visibility == 'public'"));
     assert!(workflow.contains(".spdx.json") && workflow.contains("anchore/sbom-action@"));
     assert!(release.contains("sha256sum -c SHA256SUMS --ignore-missing"));
-    assert!(release.contains("gh attestation verify Dongleless-win-Setup.exe"));
+    assert!(release.contains("gh attestation verify Dongleless-Setup-$VERSION.exe"));
     assert!(release.contains("--repo aeternus-oss/dongleless"));
 }
 
 #[test]
-fn release_requires_the_velopack_assets_and_checks_every_uploaded_file() {
+fn release_requires_the_setup_its_signature_and_the_sbom_and_uploads_each_with_sha256sums() {
     let workflow = workflow();
     let release = job(&workflow, "release");
     let sums = collapse_whitespace(&run_block_with(&release, "> SHA256SUMS"));
-    for name in [
-        "Dongleless-win-Setup.exe",
-        "releases.win.json",
-        "assets.win.json",
-        "RELEASES",
-        "-full.nupkg",
+    for wanted in [
+        "setup=\"Dongleless-Setup-$VERSION.exe\"",
+        "signature=\"$setup.minisig\"",
+        "sbom=\"dongleless-$VERSION.spdx.json\"",
+        "for file in \"$setup\" \"$signature\" \"$sbom\"; do",
+        "sha256sum -- \"$setup\" \"$signature\" \"$sbom\" > SHA256SUMS",
     ] {
-        assert!(sums.contains(name), "{name} is not required: {sums}");
+        assert!(sums.contains(wanted), "{wanted} is missing from {sums}");
     }
-    assert!(sums.contains("sha256sum -- * > SHA256SUMS"), "{sums}");
     let create = collapse_whitespace(&run_block_with(&release, "gh release create"));
-    assert!(create.contains("\"$ASSETS_DIR\"/*"), "{create}");
-    assert!(!create.contains("Dongleless-Setup-"), "{create}");
+    for asset in [
+        "\"$ASSETS_DIR/Dongleless-Setup-$VERSION.exe\"",
+        "\"$ASSETS_DIR/Dongleless-Setup-$VERSION.exe.minisig\"",
+        "\"$ASSETS_DIR/SHA256SUMS\"",
+        "\"$ASSETS_DIR/dongleless-$VERSION.spdx.json\"",
+    ] {
+        assert!(create.contains(asset), "{asset} is not uploaded: {create}");
+    }
+    assert!(!create.contains("\"$ASSETS_DIR\"/*"), "{create}");
+    assert!(create.contains("--verify-tag"), "{create}");
+}
+
+#[test]
+fn the_release_tag_is_v_and_the_version() {
+    let workflow = workflow();
+    let release = job(&workflow, "release");
+    assert!(release.contains("REF_NAME: ${{ github.ref_name }}"));
+    assert!(release.contains("gh release create \"$REF_NAME\""));
+    let tag = collapse_whitespace(&run_block_with(&workflow, "REF_TYPE"));
+    assert!(
+        tag.contains("$version = $env:REF_NAME.Substring(1)"),
+        "{tag}"
+    );
 }
 
 #[test]

@@ -1,14 +1,14 @@
 ### Requirement: Release workflows are hardened
-Source: #42 S4
-Workflows SHALL use SHA-pinned actions, least privilege, a tag-only release job and a pinned `vpk` version.
+Source: #62 S5
+Workflows SHALL use SHA-pinned actions, least privilege, a tag-only release job and a pinned, hash-checked Inno Setup.
 
 #### Scenario: Workflow audit
 - WHEN zizmor runs
 - THEN it reports no findings
 
 ### Requirement: Releases are verifiable
-Source: #42 S4
-A `v*` tag SHALL publish the Velopack setup, packages and feeds, SHA256SUMS, an SBOM and a provenance attestation.
+Source: #62 S5
+CI SHALL test a silent install, run and uninstall; a `v*` tag SHALL sign and publish the setup, its `.minisig`, SHA256SUMS, an SBOM and a provenance attestation, and SHALL fail without the signing secret.
 
 #### Scenario: Tagged release
 - WHEN a tag is pushed
@@ -46,34 +46,50 @@ The release `.exe` SHALL be at most 6 MiB, CI SHALL run tests, clippy, fmt and a
 - WHEN the built `.exe` exceeds 6 MiB
 - THEN the CI size gate fails
 
-### Requirement: Per-user Velopack setup
-Source: #42 S1
-The release SHALL be a Velopack setup that installs per user without administrator rights, creates a Start Menu entry and starts the tray.
-
-#### Scenario: Standard user install
-- WHEN a standard user runs the setup
-- THEN no UAC prompt appears and the tray icon starts
-
-### Requirement: Velopack lifecycle hooks
-Source: #42 S2
-The Velopack call SHALL be the first statement of `main`; installing SHALL write the HKCU Run value pointing at the stub and uninstalling SHALL remove it and close Connect.
-
-#### Scenario: First statement
-- WHEN a test reads `src/main.rs`
-- THEN the first statement of `main` is the Velopack call
-
 ### Requirement: Updates only on request
-Source: #42 S3
-The tray SHALL check GitHub Releases at startup and every 6 hours, and SHALL download nothing until the user chooses the update; a failed check SHALL change nothing visible.
+Source: #62 S3
+The tray SHALL check GitHub Releases at startup and every 6 hours and SHALL download nothing until the user chooses the update; it SHALL then verify the setup's minisign signature before running it with a visible progress window.
 
 #### Scenario: Newer release
 - WHEN a newer release exists
 - THEN the menu offers the update and no download starts until it is chosen
 
-### Requirement: Upgrade instructions
-Source: #42 S5
-Both READMEs SHALL tell users of 0.4 or earlier to uninstall it once before installing the Velopack setup.
+### Requirement: Per-user setup wizard
+Source: #62 S1
+The release SHALL ship an Inno Setup wizard `Dongleless-Setup-<version>.exe` with a language dialog for the 12 tray languages, installing per user without administrator rights into `%LOCALAPPDATA%\Programs\Dongleless` (changeable), with checked desktop-shortcut and start-with-Windows tasks, a Start menu entry and a final page that opens Dongleless.
 
-#### Scenario: Both languages
+#### Scenario: Standard user setup
+- WHEN a standard user runs the setup
+- THEN no UAC prompt appears and every wizard page is in the chosen language
+
+### Requirement: Welcome window after installing
+Source: #62 S2
+After an interactive install the program SHALL open a translated welcome window saying it runs next to the clock and to open Lovense Connect.
+
+#### Scenario: First run only
+- WHEN the setup finishes with the open option checked
+- THEN the welcome window appears once, and not after an update or at sign-in
+
+### Requirement: Signature binds the version
+Source: #62 S4
+A downloaded setup SHALL run only if its minisign signature was made for the version the release offers.
+
+#### Scenario: Older setup under a newer tag
+- WHEN an older signed setup is published under a newer tag
+- THEN it does not run
+
+### Requirement: Uninstall and migration
+Source: #62 S6
+Uninstalling SHALL remove the program, shortcuts and sign-in entry, close a Connect left with a debugging port and keep `%LOCALAPPDATA%\Dongleless`; installing over 0.4 or earlier SHALL run its uninstaller first and stop if the user refuses.
+
+#### Scenario: Old per-machine install
+- WHEN an old per-machine install exists
+- THEN the setup never leaves two copies
+
+### Requirement: Installation is documented
+Source: #62 S7
+Both READMEs SHALL describe the wizard, updates, uninstall and the SmartScreen warning.
+
+#### Scenario: README check
 - WHEN a test reads both READMEs
-- THEN each has the upgrade note
+- THEN neither mentions Velopack and both name the new setup

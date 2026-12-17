@@ -21,6 +21,7 @@
 - `docs/` (14 files)
 - `emet.config.json`
 - `GLOSSARY.md`
+- `installer/` (3 files: Inno Setup script, its pinned fetcher, vendored Romanian.isl)
 - `LICENSE`
 - `locales/` (12 files)
 - `README.es.md`
@@ -28,7 +29,7 @@
 - `src/` (10 files)
 - `tests/` (8 files)
 - `THIRD_PARTY_NOTICES.md`
-- `xtask/` (10 files)
+- `xtask/` (14 files; `cargo xtask sign-setup` signs the release setup with minisign)
 
 ## Conventions
 
@@ -38,7 +39,7 @@
 
 - Test command: `cargo test`
 - `tests/` (8 test files)
-- `xtask/tests/` (5 test files)
+- `xtask/tests/` (7 test files)
 - `xtask/tests/support/` (1 test files)
 
 ## Hotspots

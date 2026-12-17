@@ -140,12 +140,13 @@ fn the_runbook_covers_the_first_submission_and_its_risks() {
         "`public_repo`",
         "fork",
         "microsoft/winget-pkgs",
-        "komac new",
+        "komac submit",
+        ".github/winget-manifest.sh",
+        "Inno Setup 7.1",
         "0.5.0 or later",
         "per machine",
         "`WINGET_TOKEN`",
         "gh secret set WINGET_TOKEN",
-        "komac update",
         "moderat",
         "third-party name",
         "unsigned",
@@ -160,5 +161,37 @@ fn the_runbook_covers_the_first_submission_and_its_risks() {
             runbook.contains(wanted),
             "{wanted} is missing from docs/winget.md"
         );
+    }
+}
+
+/// Runs the script that writes the manifests of a release, with a checksum file made here.
+#[cfg(unix)]
+#[test]
+fn the_release_manifests_take_the_version_and_the_checksum() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let sums = folder.path().join("SHA256SUMS");
+    let hash = "ab".repeat(32);
+    std::fs::write(&sums, format!("{hash}  Dongleless-Setup-9.8.7.exe\n")).expect("written");
+    let output = folder.path().join("manifests");
+    let run = |version: &str| {
+        std::process::Command::new("bash")
+            .arg(root().join(".github/winget-manifest.sh"))
+            .args([version.as_ref(), sums.as_os_str(), output.as_os_str()])
+            .status()
+            .expect("bash runs")
+    };
+
+    assert!(!run("1.0.0").success(), "a release without a checksum");
+    assert!(run("9.8.7").success());
+
+    for file in manifest_files() {
+        let name = file.trim_start_matches("winget/");
+        let manifest = std::fs::read_to_string(output.join(name)).expect("written");
+        assert_eq!(value(&manifest, "PackageVersion"), "9.8.7", "{name}");
+        assert!(!manifest.contains("Template of"), "{manifest}");
+        if name.ends_with(".installer.yaml") {
+            assert_eq!(value(&manifest, "InstallerSha256"), hash.to_uppercase());
+            assert!(manifest.contains("/v9.8.7/Dongleless-Setup-9.8.7.exe"));
+        }
     }
 }

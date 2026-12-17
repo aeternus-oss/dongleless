@@ -324,21 +324,27 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
             --notes-file "$NOTES_FILE" --verify-tag
 
-  # Komac `update` needs a package that winget-pkgs already has: docs/winget.md describes the
-  # first, manual submission. `secrets` cannot be read in `if:`, so the token goes through env.
+  # Komac cannot read the setups of Inno Setup 7.1, so this job fills the templates of winget/
+  # with the release's checksum and submits them; docs/winget.md has the same steps.
   winget:
     name: Submit to winget
     needs: [build, release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: {}
+    permissions:
+      contents: read
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - name: Skip winget without WINGET_TOKEN
         if: env.WINGET_TOKEN == ''
         run: echo "::notice::WINGET_TOKEN is not set, so winget was skipped"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.WINGET_TOKEN != ''
+        with:
+          persist-credentials: false
 
       - name: Fetch, verify and install Komac
         if: env.WINGET_TOKEN != ''
@@ -361,8 +367,7 @@ jobs:
           GITHUB_TOKEN: ${{ env.WINGET_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          komac update Aeternus.Dongleless \
-            --version "$VERSION" \
-            --urls "https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION/Dongleless-Setup-$VERSION.exe" \
-            --release-notes-url "https://github.com/aeternus-oss/dongleless/releases/tag/v$VERSION" \
-            --submit
+          release="https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION"
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/SHA256SUMS" "$release/SHA256SUMS"
+          bash .github/winget-manifest.sh "$VERSION" "$RUNNER_TEMP/SHA256SUMS" "$RUNNER_TEMP/manifests"
+          komac submit "$RUNNER_TEMP/manifests" --yes

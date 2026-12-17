@@ -323,3 +323,46 @@ jobs:
             "$ASSETS_DIR/dongleless-$VERSION.spdx.json" \
             --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
             --notes-file "$NOTES_FILE" --verify-tag
+
+  # Komac `update` needs a package that winget-pkgs already has: docs/winget.md describes the
+  # first, manual submission. `secrets` cannot be read in `if:`, so the token goes through env.
+  winget:
+    name: Submit to winget
+    needs: [build, release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Skip winget without WINGET_TOKEN
+        if: env.WINGET_TOKEN == ''
+        run: echo "::notice::WINGET_TOKEN is not set, so winget was skipped"
+
+      - name: Fetch, verify and install Komac
+        if: env.WINGET_TOKEN != ''
+        env:
+          KOMAC_VERSION: 2.17.2
+          KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+        run: |
+          archive="komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          folder="$RUNNER_TEMP/komac"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --output "$folder/$archive" \
+            "https://github.com/russellbanks/Komac/releases/download/v$KOMAC_VERSION/$archive"
+          echo "$KOMAC_SHA256  $folder/$archive" | sha256sum -c -
+          tar -xzf "$folder/$archive" -C "$folder" komac
+          echo "$folder" >> "$GITHUB_PATH"
+
+      - name: Open the winget-pkgs pull request with komac
+        if: env.WINGET_TOKEN != ''
+        env:
+          GITHUB_TOKEN: ${{ env.WINGET_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          komac update Aeternus.Dongleless \
+            --version "$VERSION" \
+            --urls "https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION/Dongleless-Setup-$VERSION.exe" \
+            --release-notes-url "https://github.com/aeternus-oss/dongleless/releases/tag/v$VERSION" \
+            --submit

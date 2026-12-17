@@ -1,5 +1,5 @@
 ; Dongleless installer. Needs Inno Setup 7 (installed by fetch-innosetup.ps1).
-; Built by .github/workflows/build.yml after PyInstaller and fetch-com0com.ps1.
+; Built by .github/workflows/build.yml after PyInstaller.
 ; Signing is opt-in: pass /DSignToolName=<name> and /S<name>=<command> to ISCC.
 
 #define AppName "Dongleless"
@@ -10,12 +10,8 @@
 #ifndef ProgramDir
   #define ProgramDir "..\dist\Dongleless"
 #endif
-#ifndef Com0comDir
-  #define Com0comDir "..\build\com0com"
-#endif
 #define Com0comFolder "{commonpf64}\com0com"
 #define StateKey "Software\Dongleless"
-#define DriverBlockedExitCode 3
 #define ConnectExe "Lovense_Connect.exe"
 #ifndef LicensesDir
   #define LicensesDir "..\build\licenses"
@@ -54,11 +50,12 @@ SignedUninstaller=yes
 [Files]
 Source: "{#ProgramDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#LicensesDir}\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "{#Com0comDir}\setup.exe"; DestDir: "{app}\com0com"; DestName: "com0com-setup.exe"; Flags: ignoreversion
-Source: "{#Com0comDir}\ReadMe.txt"; DestDir: "{app}\com0com"; Flags: ignoreversion
-Source: "{#Com0comDir}\ReadMe1st.txt"; DestDir: "{app}\com0com"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\com0com"
+Type: files; Name: "{app}\licenses\pyserial.txt"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
@@ -74,17 +71,8 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 function SetEnvironmentVariable(Name, Value: String): Boolean;
   external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
-function Com0comPresent: Boolean;
-begin
-  { The places dongleless/ports.py looks for setupc.exe, and the key com0com's
-    own (32-bit) installer writes wherever it was installed. }
-  Result := FileExists(ExpandConstant('{commonpf32}\com0com\setupc.exe')) or
-    FileExists(ExpandConstant('{commonpf64}\com0com\setupc.exe')) or
-    RegValueExists(HKLM32, 'Software\com0com', 'Install_Dir');
-end;
-
-{ Connect holds the other end of the port pair and still listens for a debugger,
-  so it is closed before the pair goes, as Quit in the tray does. }
+{ Connect may hold the other end of the old port pair and still listens for a
+  debugger, so it is closed before com0com goes, as Quit in the tray does. }
 procedure CloseConnect;
 var
   ResultCode: Integer;
@@ -97,13 +85,13 @@ procedure StopRunningCopies;
 var
   ResultCode: Integer;
 begin
-  { Every user's copy: the program holds the port open. }
+  { Every user's copy: its files are about to be replaced. }
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE,
     ewWaitUntilTerminated, ResultCode);
 end;
 
 { A new folder with an unpredictable name that only administrators can write:
-  the elevated com0com setup loads DLLs from its temporary folder. }
+  the elevated com0com uninstaller loads DLLs from its temporary folder. }
 function CreatePrivateTemp(var Folder: String): Boolean;
 var
   ResultCode: Integer;
@@ -117,8 +105,8 @@ begin
     (ResultCode = 0);
 end;
 
-{ com0com's setup is an ANSI NSIS program: a temporary folder whose path has
-  characters outside the code page (some user names) breaks it, so it runs
+{ com0com's uninstaller is an ANSI NSIS program: a temporary folder whose path
+  has characters outside the code page (some user names) breaks it, so it runs
   with an ASCII temporary folder. }
 function ExecWithAsciiTemp(const FileName, Params: String; var ResultCode: Integer): Boolean;
 var
@@ -145,61 +133,8 @@ begin
   end;
 end;
 
-function InstallCom0com: Boolean;
-var
-  Folder: String;
-  ResultCode: Integer;
-begin
-  Folder := ExpandConstant('{#Com0comFolder}');
-  Log('Installing com0com into ' + Folder);
-  { /D must come last and stay unquoted, even with spaces. }
-  if not ExecWithAsciiTemp(ExpandConstant('{app}\com0com\com0com-setup.exe'),
-    '/S /D=' + Folder, ResultCode) then
-    ResultCode := -1;
-  Result := (ResultCode = 0) and Com0comPresent;
-  if Result then
-  begin
-    RegWriteStringValue(HKLM, '{#StateKey}', 'Com0comInstalledBy', '{#AppName}');
-    RegWriteStringValue(HKLM, '{#StateKey}', 'Com0comFolder', Folder);
-  end
-  else
-    SuppressibleMsgBox(FmtMessage(CustomMessage('Com0comFailed'), [IntToStr(ResultCode),
-      ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
-end;
-
-procedure CreatePortPair;
-var
-  ResultCode: Integer;
-begin
-  if not Exec(ExpandConstant('{app}\{#AppExe}'), 'setup install', ExpandConstant('{app}'),
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    ResultCode := -1;
-  Log('Port setup exit code: ' + IntToStr(ResultCode));
-  if ResultCode = {#DriverBlockedExitCode} then
-    SuppressibleMsgBox(CustomMessage('DriverBlocked'), mbError, MB_OK, IDOK)
-  else if ResultCode <> 0 then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('PortSetupFailed'), [IntToStr(ResultCode),
-      ExpandConstant('{log}')]), mbError, MB_OK, IDOK);
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  StopRunningCopies;
-  Result := '';
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-  begin
-    if Com0comPresent then
-      Log('com0com is already installed; leaving it as it is')
-    else if not InstallCom0com then
-      Exit;
-    CreatePortPair;
-  end;
-end;
-
+{ Only the 0.2 installers wrote this mark, and only when they installed com0com
+  themselves: any other com0com is left alone. }
 function InstalledCom0comHere: Boolean;
 var
   InstalledBy: String;
@@ -208,48 +143,72 @@ begin
     (InstalledBy = '{#AppName}');
 end;
 
-procedure UninstallCom0com;
+{ com0com's own uninstaller removes every port pair and the driver. A missing
+  uninstaller counts as removed: there is nothing left to run. }
+function UninstallCom0com(var ResultCode: Integer): Boolean;
 var
   Folder: String;
-  ResultCode: Integer;
 begin
+  ResultCode := 0;
   if not RegQueryStringValue(HKLM, '{#StateKey}', 'Com0comFolder', Folder) then
     Folder := ExpandConstant('{#Com0comFolder}');
   if not FileExists(Folder + '\uninstall.exe') then
   begin
     Log('com0com uninstaller not found in ' + Folder);
+    Result := True;
     Exit;
   end;
   Log('Uninstalling com0com from ' + Folder);
   { _?= makes the NSIS uninstaller run in place and wait. }
-  if ExecWithAsciiTemp(Folder + '\uninstall.exe', '/S _?=' + Folder, ResultCode) and
-    (ResultCode = 0) then
+  if not ExecWithAsciiTemp(Folder + '\uninstall.exe', '/S _?=' + Folder, ResultCode) then
+    ResultCode := -1;
+  Result := (ResultCode = 0);
+  if Result then
     DelTree(Folder, True, True, True)
   else
     Log('com0com uninstaller failed with code ' + IntToStr(ResultCode));
 end;
 
-procedure RemovePortPair;
+procedure RemoveOldDriver;
 var
   ResultCode: Integer;
 begin
-  if not Exec(ExpandConstant('{app}\{#AppExe}'), 'setup uninstall', ExpandConstant('{app}'),
-    SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    ResultCode := -1;
-  Log('Port removal exit code: ' + IntToStr(ResultCode));
-  if ResultCode <> 0 then
-    SuppressibleMsgBox(FmtMessage(CustomMessage('PortRemovalFailed'), [IntToStr(ResultCode)]),
-      mbInformation, MB_OK, IDOK);
+  CloseConnect;
+  if UninstallCom0com(ResultCode) then
+  begin
+    RegDeleteValue(HKLM, '{#StateKey}', 'Com0comInstalledBy');
+    RegDeleteValue(HKLM, '{#StateKey}', 'Com0comFolder');
+  end
+  else
+    SuppressibleMsgBox(FmtMessage(CustomMessage('OldDriverRemovalFailed'), [IntToStr(ResultCode),
+      ExpandConstant('{log}')]), mbInformation, MB_OK, IDOK);
+end;
+
+procedure DeleteOldPortList;
+begin
+  DeleteFile(ExpandConstant('{commonappdata}\{#AppName}\ports.json'));
+  RemoveDir(ExpandConstant('{commonappdata}\{#AppName}'));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningCopies;
+  if InstalledCom0comHere then
+    RemoveOldDriver;
+  DeleteOldPortList;
+  Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
     StopRunningCopies;
     CloseConnect;
-    RemovePortPair;
     if InstalledCom0comHere then
-      UninstallCom0com;
+      UninstallCom0com(ResultCode);
+    DeleteOldPortList;
   end;
 end;

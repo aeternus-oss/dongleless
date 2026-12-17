@@ -9,7 +9,7 @@ TAGS = {"en", "es", "pt-BR", "ru", "fr", "de", "ja", "it", "pl", "ko", "zh-Hans"
 HAND_WRITTEN = {"en", "es"}
 MACHINE_HEADER = "# Machine-translated. Corrections welcome."
 WINDOWS_TOOLTIP_LIMIT = 127
-STATES = ["ready", "waiting", "not_installed", "blocked", "missing", "error"]
+STATES = ["ready", "waiting", "not_installed", "error"]
 VARIABLE = re.compile(r"\$([A-Za-z][A-Za-z0-9_-]*)")
 
 
@@ -59,12 +59,10 @@ def test_every_state_has_its_own_sentence(tag):
 
 
 @pytest.mark.parametrize("tag", sorted(TAGS))
-def test_the_blocked_driver_text_never_suggests_weakening_windows(tag):
-    sentence = texts.load(tag)["blocked"].casefold()
+def test_every_locale_has_exactly_the_four_states_and_quit(tag):
+    words = texts.parse_ftl((texts.LOCALES_DIR / tag / "tray.ftl").read_text(encoding="utf-8-sig"))
 
-    assert "com0com" in sentence
-    for forbidden in ("secure boot", "arranque seguro", "test sign", "testsigning", "prueba"):
-        assert forbidden not in sentence
+    assert list(words) == [*STATES, "quit"]
 
 
 @pytest.mark.parametrize(

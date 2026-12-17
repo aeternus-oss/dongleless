@@ -1,14 +1,19 @@
 import base64
 import hashlib
 import json
+import shutil
 import socketserver
 import struct
+import subprocess
 import threading
 
 import pytest
 
 from dongleless.connect import (
+    DONGLE_IDENTITY,
+    READ_TOY_STATE,
     REPAIR_BLUETOOTH,
+    UNLOCK_DONGLE_UI,
     CdpDebugger,
     ConnectController,
     ConnectProcess,
@@ -46,8 +51,17 @@ class FakeProcesses:
 class FakeDebugger:
     """A Connect window holding `hy.toy`, reachable once `answering` is true."""
 
-    def __init__(self, dongle_connected=True, connect_type="usb", answering=True, pages=("main",), toy_page="main"):
+    def __init__(
+        self,
+        dongle_connected=True,
+        connect_type="usb",
+        answering=True,
+        pages=("main",),
+        toy_page="main",
+        unlock_answer=True,
+    ):
         self.dongle_connected = dongle_connected
+        self.unlock_answer = unlock_answer
         self.connect_type = connect_type
         self.answering = answering
         self.page_names = list(pages)
@@ -70,12 +84,19 @@ class FakeDebugger:
         if expression == REPAIR_BLUETOOTH:
             self.repaired = True
             return True
+        if expression == UNLOCK_DONGLE_UI:
+            if self.unlock_answer:
+                self.dongle_connected = True
+            return self.unlock_answer
         if page != self.toy_page:
             return None
         return [self.dongle_connected, self.connect_type, self.repaired]
 
     def switches(self):
         return [page for page, expression in self.evaluated if expression == SWITCH_TO_BLUETOOTH]
+
+    def unlocks(self):
+        return [page for page, expression in self.evaluated if expression == UNLOCK_DONGLE_UI]
 
 
 def attached(pid=1, port=50123):
@@ -121,12 +142,52 @@ def test_unlocked_connect_is_switched_to_bluetooth_over_its_own_port():
 
 
 @pytest.mark.parametrize("dongle_connected", [False, None])
-def test_nothing_is_changed_before_connect_has_unlocked(dongle_connected):
+def test_connect_without_a_dongle_is_unlocked_and_becomes_ready(dongle_connected):
     debugger = FakeDebugger(dongle_connected=dongle_connected)
     controller = ConnectController(FakeProcesses(attached()), debugger)
 
+    assert controller.tick() == "ready"
+    assert debugger.unlocks() == ["main"]
+    assert debugger.switches() == ["main"]
+
+
+def test_the_unlock_runs_before_the_switch_and_the_repair():
+    debugger = FakeDebugger()
+    ConnectController(FakeProcesses(attached()), debugger).tick()
+
+    writes = [expression for _, expression in debugger.evaluated if expression != READ_TOY_STATE]
+    assert writes == [UNLOCK_DONGLE_UI, SWITCH_TO_BLUETOOTH, REPAIR_BLUETOOTH]
+
+
+def test_the_unlock_runs_once_per_tick():
+    debugger = FakeDebugger(pages=("splash", "main", "other"), toy_page="main")
+    controller = ConnectController(FakeProcesses(attached()), debugger)
+
+    for expected in (1, 2, 3):
+        assert controller.tick() == "ready"
+        assert len(debugger.unlocks()) == expected
+
+
+def test_a_connect_whose_features_are_missing_waits_then_errors_without_writing():
+    clock = FakeClock()
+    debugger = FakeDebugger(dongle_connected=False, unlock_answer=False)
+    controller = ConnectController(FakeProcesses(attached()), debugger, clock=clock)
+
     assert controller.tick() == "waiting"
+    clock.now = 59.0
+    assert controller.tick() == "waiting"
+    clock.now = 60.0
+    assert controller.tick() == "error"
     assert debugger.switches() == []
+    assert REPAIR_BLUETOOTH not in [expression for _, expression in debugger.evaluated]
+
+
+def test_the_unlock_expression_is_a_fixed_string():
+    assert isinstance(UNLOCK_DONGLE_UI, str)
+    assert "${" not in UNLOCK_DONGLE_UI
+    assert "`" not in UNLOCK_DONGLE_UI
+    assert DONGLE_IDENTITY == "D:107:AABBCCDDEEFF;"
+    assert DONGLE_IDENTITY in UNLOCK_DONGLE_UI
 
 
 def test_connect_already_on_bluetooth_is_left_alone_and_switched_again_if_it_changes():
@@ -558,3 +619,64 @@ def test_a_port_nobody_listens_on_is_a_debugger_error():
         CdpDebugger().pages(port)
     with pytest.raises(DebuggerError):
         CdpDebugger().evaluate(port, "/devtools/page/main", "1")
+
+
+FAKE_PAGE = """
+var hidden=[{style:{}},{style:{}}];
+var document={querySelectorAll:function(selector){return selector===".dongleUpdate"?hidden:[]}};
+var hy=%s;
+var first=%s;
+var second=%s;
+console.log(JSON.stringify({
+  first:first,second:second,
+  dongleConnect:hy&&hy.toy?hy.toy.dongleConnect:null,
+  version:hy&&hy.toy&&hy.toy.getDongleVersion?hy.toy.getDongleVersion():null,
+  hidden:hidden.map(function(e){return e.style.display})
+}));
+"""
+
+CONNECT_WITHOUT_DONGLE = (
+    "{toy:{dongleConnect:false,serialPort:{version:null},setConnectToyMethod:function(){},"
+    "getDongleVersion:function(){return this.serialPort.version}}}"
+)
+
+
+def run_in_fake_page(hy):
+    node = shutil.which("node")
+    script = FAKE_PAGE % (hy, UNLOCK_DONGLE_UI, UNLOCK_DONGLE_UI)
+    completed = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(completed.stdout)
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page expression")
+
+
+@needs_node
+def test_the_unlock_gives_connect_a_dongle_identity_and_hides_the_overlay():
+    page = run_in_fake_page(CONNECT_WITHOUT_DONGLE)
+
+    assert page["first"] is True
+    assert page["second"] is True
+    assert page["dongleConnect"] is True
+    assert page["version"].split(";")[0] == "D:107:AABBCCDDEEFF"
+    assert page["hidden"] == ["none", "none"]
+
+
+@needs_node
+def test_the_unlock_keeps_a_real_dongle_version():
+    page = run_in_fake_page(CONNECT_WITHOUT_DONGLE.replace("version:null", 'version:"D:200:REAL;"'))
+
+    assert page["version"] == "D:200:REAL;"
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "hy",
+    ["undefined", "{}", "{toy:{serialPort:{}}}", "{toy:{setConnectToyMethod:function(){}}}"],
+)
+def test_the_unlock_reports_false_and_writes_nothing_without_the_features(hy):
+    page = run_in_fake_page(hy)
+
+    assert page["first"] is False
+    assert page["hidden"] == [None, None]
+    assert page.get("dongleConnect") in (None, False)

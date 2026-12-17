@@ -23,6 +23,20 @@ READ_TOY_STATE = (
     'typeof hy==="object"&&hy&&hy.toy?'
     "[hy.toy.dongleConnect===true,hy.toy.connectToyType,!!hy.toy.donglelessSync]:null"
 )
+DONGLE_IDENTITY = "D:107:AABBCCDDEEFF;"
+# Lets Connect run without its USB adapter: marks the dongle as connected, gives it
+# an identity only when no real dongle reported one, and hides the update overlay.
+# Detects the features instead of comparing versions; false when they are missing.
+UNLOCK_DONGLE_UI = """(function(){
+if(typeof hy!=="object"||!hy||!hy.toy)return false;
+var toy=hy.toy;
+if(typeof toy.setConnectToyMethod!=="function"||!toy.serialPort)return false;
+toy.dongleConnect=true;
+var version=typeof toy.getDongleVersion==="function"?toy.getDongleVersion():toy.serialPort.version;
+if(!version)toy.serialPort.version="D:107:AABBCCDDEEFF;";
+Array.prototype.forEach.call(document.querySelectorAll(".dongleUpdate"),function(e){e.style.display="none"});
+return true;
+})()"""
 SWITCH_TO_BLUETOOTH = 'hy.toy.connectToyType="bluetooth";hy.toy.setConnectToyMethod("bluetooth")'
 # Two gaps in Connect's Bluetooth mode, filled in memory:
 # - a toy card's switch asks the dongle to connect, even in Bluetooth mode, so it
@@ -306,10 +320,10 @@ class ConnectController:
             if toy is None:
                 continue
             self._restart_spent = False
+            if self._debugger.evaluate(port, page, UNLOCK_DONGLE_UI) is not True:
+                return self._unreachable()
             self._unreachable_since = None
-            dongle_connected, connect_type, repaired = toy
-            if dongle_connected is not True:
-                return "waiting"
+            _, connect_type, repaired = toy
             if connect_type != "bluetooth":
                 self._debugger.evaluate(port, page, SWITCH_TO_BLUETOOTH)
             if not repaired:

@@ -7,9 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from dongleless import app, ports, texts
+from dongleless import app, texts
 from dongleless import inspect as connect_inspection
-from dongleless.ports import PortPair
 
 ENTRY_SCRIPT = Path(app.__file__).with_name("__main__.py")
 
@@ -26,34 +25,26 @@ class Calls:
 
 @pytest.mark.parametrize("argv", [[], ["tray"]])
 def test_the_tray_is_the_default_command(argv):
-    tray, setup = Calls(), Calls()
+    tray, inspect = Calls(), Calls()
 
-    assert app.main(argv, tray=tray, setup=setup) == 0
+    assert app.main(argv, tray=tray, inspect=inspect) == 0
     assert tray.received == [()]
-    assert setup.received == []
-
-
-@pytest.mark.parametrize("action", ["install", "uninstall"])
-def test_setup_delegates_to_the_port_setup_and_returns_its_exit_code(action):
-    tray, setup = Calls(), Calls(result=3)
-
-    assert app.main(["setup", action], tray=tray, setup=setup) == 3
-    assert setup.received == [([action],)]
-    assert tray.received == []
+    assert inspect.received == []
 
 
 def test_inspect_connect_runs_the_inspection_and_returns_its_exit_code():
-    tray, setup, inspect = Calls(), Calls(), Calls(result=1)
+    tray, inspect = Calls(), Calls(result=1)
 
-    assert app.main(["inspect-connect"], tray=tray, setup=setup, inspect=inspect) == 1
+    assert app.main(["inspect-connect"], tray=tray, inspect=inspect) == 1
     assert inspect.received == [()]
-    assert tray.received == setup.received == []
+    assert tray.received == []
 
 
 def test_the_real_commands_are_wired_by_default():
     parameters = signature(app.main).parameters
 
-    assert parameters["setup"].default is ports.main
+    assert list(parameters) == ["argv", "tray", "inspect"]
+    assert parameters["tray"].default is app.start_tray
     assert parameters["inspect"].default is connect_inspection.main
 
 
@@ -61,30 +52,35 @@ def test_the_real_commands_are_wired_by_default():
     "argv",
     [
         ["setup"],
+        ["setup", "install"],
+        ["setup", "uninstall"],
         ["tray", "install"],
         ["bogus"],
-        ["setup", "bogus"],
         ["inspect-connect", "install"],
-        ["setup", "check"],
     ],
 )
 def test_a_wrong_command_line_is_refused(argv):
-    tray, setup, inspect = Calls(), Calls(), Calls()
+    tray, inspect = Calls(), Calls()
 
     with pytest.raises(SystemExit) as stopped:
-        app.main(argv, tray=tray, setup=setup, inspect=inspect)
+        app.main(argv, tray=tray, inspect=inspect)
 
     assert stopped.value.code == 2
-    assert tray.received == setup.received == inspect.received == []
+    assert tray.received == inspect.received == []
 
 
 def test_the_entry_script_also_runs_outside_its_package_as_in_a_frozen_build(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["Dongleless.exe", "setup", "bogus"])
+    monkeypatch.setattr(sys, "argv", ["Dongleless.exe", "setup", "install"])
 
     with pytest.raises(SystemExit) as stopped:
         runpy.run_path(str(ENTRY_SCRIPT), run_name="__main__")
 
     assert stopped.value.code == 2
+
+
+def test_the_tray_knows_exactly_four_states():
+    assert set(app.State.__args__) == {"ready", "waiting", "not_installed", "error"}
+    assert set(app.ICON_COLORS) == set(app.State.__args__)
 
 
 class FakeConnect:
@@ -100,114 +96,42 @@ class FakeConnect:
         self.events.append("close connect")
 
 
-class FakeServe:
-    """Stands in for dongle.serve: keeps running until told to stop."""
-
-    def __init__(self, events=None, fails=False):
-        self.events = [] if events is None else events
-        self.fails = fails
-        self.ports = []
-        self.started = threading.Event()
-
-    def __call__(self, port_name, stop):
-        self.ports.append(port_name)
-        self.started.set()
-        if not self.fails:
-            stop.wait(5)
-            self.events.append(f"stop serving {port_name}")
-
-
-def supervisor(connect=None, status="ok", serve=None):
-    return app.Dongleless(
-        connect=connect or FakeConnect(),
-        port_status=lambda: status,
-        load_pair=lambda: PortPair("COM10", "COM11"),
-        serve=serve or FakeServe(),
-    )
-
-
 @pytest.mark.parametrize("connect_state", ["ready", "waiting", "not_installed", "error"])
-def test_with_working_ports_the_state_is_the_connect_state(connect_state):
-    running = supervisor(connect=FakeConnect(connect_state))
+def test_the_state_is_the_connect_state(connect_state):
+    running = app.Dongleless(FakeConnect(connect_state))
 
     assert running.poll() == connect_state
-    running.shutdown()
 
 
-@pytest.mark.parametrize("status", ["blocked", "missing"])
-def test_a_port_problem_outranks_the_connect_state(status):
-    running = supervisor(status=status)
-
-    assert running.poll() == status
-    running.shutdown()
-
-
-def test_the_fake_dongle_serves_the_program_side_of_the_pair_once():
-    serve = FakeServe()
-    running = supervisor(serve=serve)
+def test_each_poll_ticks_connect_once():
+    events = []
+    running = app.Dongleless(FakeConnect(events=events))
 
     running.poll()
     running.poll()
-    running.shutdown()
 
-    assert serve.ports == ["COM11"]
-
-
-def test_nothing_is_served_until_a_pair_is_recorded():
-    serve = FakeServe()
-    pairs = [None, PortPair("COM10", "COM11")]
-    running = app.Dongleless(FakeConnect(), lambda: "ok", lambda: pairs.pop(0), serve)
-
-    running.poll()
-    assert serve.ports == []
-    running.poll()
-    running.shutdown()
-
-    assert serve.ports == ["COM11"]
-
-
-def test_a_new_pair_moves_the_fake_dongle_to_its_port():
-    serve = FakeServe()
-    pairs = [PortPair("COM10", "COM11"), PortPair("COM12", "COM13")]
-    running = app.Dongleless(FakeConnect(), lambda: "ok", lambda: pairs.pop(0), serve)
-
-    running.poll()
-    running.poll()
-    running.shutdown()
-
-    assert serve.ports == ["COM11", "COM13"]
-    assert serve.events == ["stop serving COM11", "stop serving COM13"]
-
-
-def test_a_dead_fake_dongle_is_an_error():
-    serve = FakeServe(fails=True)
-    running = supervisor(serve=serve)
-
-    running.poll()
-    serve.started.wait(5)
-    running.join_server(5)
-
-    assert running.poll() == "error"
+    assert events == ["tick", "tick"]
 
 
 def test_an_unexpected_failure_is_an_error_and_is_logged(caplog):
-    def broken_status():
-        raise OSError("registry unavailable")
+    class BrokenConnect(FakeConnect):
+        def tick(self):
+            raise OSError("debugger unavailable")
 
-    running = app.Dongleless(FakeConnect(), broken_status, lambda: None, FakeServe())
+    running = app.Dongleless(BrokenConnect())
 
     assert running.poll() == "error"
-    assert "registry unavailable" in caplog.text
+    assert "debugger unavailable" in caplog.text
 
 
-def test_shutting_down_closes_connect_before_the_fake_dongle():
+def test_shutting_down_closes_connect():
     events = []
-    running = supervisor(connect=FakeConnect(events=events), serve=FakeServe(events=events))
+    running = app.Dongleless(FakeConnect(events=events))
     running.poll()
 
     running.shutdown()
 
-    assert events == ["tick", "close connect", "stop serving COM11"]
+    assert events == ["tick", "close connect"]
 
 
 class FakeTray:

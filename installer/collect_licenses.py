@@ -7,7 +7,6 @@ import sysconfig
 from importlib import metadata
 from pathlib import Path
 
-# pyserial's wheel carries no license file, so its text lives in installer/licenses.
 PACKAGES = ("pyinstaller",)
 LICENSE_NAMES = ("LICENSE", "LICENCE", "COPYING", "NOTICE")
 
@@ -32,7 +31,6 @@ def python_license() -> Path:
 def collect(destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copy(python_license(), destination / "python.txt")
-    shutil.copy(Path(__file__).parent / "licenses" / "pyserial.txt", destination)
     for package in PACKAGES:
         files = license_files(package)
         if not files:

@@ -1,4 +1,2 @@
-Com0comFailed = No se pudo instalar el controlador com0com (código { $code }). Dongleless no funciona sin él.\n\nEjecute este instalador otra vez. Si vuelve a fallar, informe el problema y adjunte este archivo:\n{ $log }
-DriverBlocked = Windows bloqueó el controlador com0com que Dongleless necesita, así que Dongleless no puede funcionar en este equipo.\n\nDongleless queda instalado y su icono junto al reloj lo indicará. Puede desinstalarlo desde Configuración > Aplicaciones > Aplicaciones instaladas.
 PortSetupFailed = Dongleless no pudo crear sus puertos virtuales (código { $code }).\n\nReinicie el equipo y ejecute este instalador otra vez. Si sigue fallando, informe el problema y adjunte este archivo:\n{ $log }
-PortRemovalFailed = Dongleless no pudo quitar sus puertos virtuales (código { $code }). El resto de la desinstalación continúa.
+OldDriverRemovalFailed = Dongleless no pudo quitar el controlador com0com que instaló una versión anterior (código { $code }). Dongleless ya no lo necesita y la instalación continúa.\n\nAl desinstalar Dongleless se vuelve a intentar. Para informar el problema, adjunte este archivo:\n{ $log }

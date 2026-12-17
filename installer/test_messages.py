@@ -37,7 +37,7 @@ def test_a_changed_translation_makes_the_committed_file_stale(tmp_path):
     for tag in TAGS:
         source = (LOCALES_DIR / tag / "installer.ftl").read_text(encoding="utf-8")
         if tag == "es":
-            source = source.replace("com0com", "com0com!", 1)
+            source = source.replace("Dongleless", "Dongleless!", 1)
         _write_locale(tmp_path, tag, source)
 
     assert MESSAGES_FILE.read_text(encoding="utf-8") != generate_messages.render(tmp_path)
@@ -104,6 +104,21 @@ def test_every_message_the_script_shows_exists_in_english():
     english = _messages((LOCALES_DIR / "en" / "installer.ftl").read_text(encoding="utf-8"))
     assert used
     assert used <= english.keys()
+
+
+def test_no_locale_keeps_a_driver_setup_message():
+    for tag in TAGS:
+        words = _messages((LOCALES_DIR / tag / "installer.ftl").read_text(encoding="utf-8"))
+        for key in ("DriverBlocked", "Com0comFailed", "PortRemovalFailed"):
+            assert key not in words, f"{tag}/installer.ftl: key {key}"
+        assert "OldDriverRemovalFailed" in words, tag
+
+
+def test_every_locale_has_exactly_the_english_installer_keys():
+    english = _messages((LOCALES_DIR / "en" / "installer.ftl").read_text(encoding="utf-8")).keys()
+    for tag in TAGS:
+        words = _messages((LOCALES_DIR / tag / "installer.ftl").read_text(encoding="utf-8"))
+        assert words.keys() == english, tag
 
 
 def test_installer_messages_never_suggest_weakening_windows():

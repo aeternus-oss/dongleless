@@ -5,20 +5,19 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = (ROOT / "installer" / "dongleless.iss").read_text(encoding="utf-8")
-FETCH = (ROOT / "installer" / "fetch-com0com.ps1").read_text(encoding="utf-8")
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 WORKFLOW = (WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8")
 ALL_WORKFLOWS = {
     path.name: path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS_DIR.glob("*.yml"))
 }
 FETCH_INNO = (ROOT / "installer" / "fetch-innosetup.ps1").read_text(encoding="utf-8")
-PORTS = (ROOT / "dongleless" / "ports.py").read_text(encoding="utf-8")
-
-COM0COM_URL = (
-    "https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/"
-    "com0com-2.2.2.0-x64-fre-signed.zip/download"
+# Split so that this file does not contain what it forbids.
+DRIVER_SHIPPING_TRACES = (
+    "com0com-setup" + ".exe",
+    "setup " + "install",
+    "setup " + "uninstall",
+    "fetch-" + "com0com",
 )
-COM0COM_SHA1 = "91f07a4a4a34f2162057c128f5afebe05e074156"
 
 INNO_URL = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
 INNO_SHA256 = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
@@ -30,15 +29,19 @@ def _define(name: str) -> str:
     return match.group(1)
 
 
-def test_blocked_exit_code_matches_the_port_setup():
-    port_setup_code = re.search(r"^BLOCKED_EXIT_CODE = (\d+)$", PORTS, re.MULTILINE)
-    assert port_setup_code
-    assert _define("DriverBlockedExitCode") == port_setup_code.group(1)
+def _shipped_text_files():
+    for folder in (ROOT / "installer", ROOT / ".github"):
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and path.suffix in {".iss", ".py", ".ps1", ".yml", ".txt", ".md"}:
+                yield path
 
 
-def test_installer_runs_the_program_setup_in_both_directions():
-    assert "'setup install'" in SCRIPT
-    assert "'setup uninstall'" in SCRIPT
+def test_no_driver_is_shipped_or_set_up():
+    for path in _shipped_text_files():
+        text = path.read_text(encoding="utf-8")
+        for trace in DRIVER_SHIPPING_TRACES:
+            assert trace not in text, f"{trace} is in {path.relative_to(ROOT)}"
+    assert not (ROOT / "installer" / ("fetch-" + "com0com.ps1")).exists()
 
 
 def _procedure(name: str) -> str:
@@ -49,16 +52,38 @@ def _procedure(name: str) -> str:
     return match.group(0)
 
 
-def test_com0com_is_not_skipped_on_the_strength_of_a_driver_policy():
-    post_install = _procedure("CurStepChanged")
-    assert "setup check" not in SCRIPT
-    assert re.search(r"begin\s+if Com0comPresent then", post_install)
+def test_old_driver_is_removed_before_files_are_copied_only_when_dongleless_installed_it():
+    prepare = _procedure("PrepareToInstall")
+    assert re.search(r"if InstalledCom0comHere then\s+RemoveOldDriver;", prepare)
+    assert len(re.findall(r"^\s+RemoveOldDriver;", SCRIPT, re.MULTILINE)) == 1
+    installed_here = _procedure("InstalledCom0comHere")
+    assert "'Com0comInstalledBy'" in installed_here
+    assert "(InstalledBy = '{#AppName}')" in installed_here
 
 
-def test_com0com_goes_where_the_port_setup_looks_for_it():
+def test_old_driver_removal_runs_com0com_uninstaller_from_the_recorded_folder():
+    uninstall = _procedure("UninstallCom0com")
+    assert "'Com0comFolder'" in uninstall
+    assert "uninstall.exe" in uninstall
     assert _define("Com0comFolder") == "{commonpf64}\\com0com"
-    searched = re.findall(r'"(ProgramFiles[^"]*)"', PORTS)
-    assert "ProgramFiles" in searched
+
+
+def test_a_failed_old_driver_removal_warns_and_the_installation_goes_on():
+    remove = _procedure("RemoveOldDriver")
+    assert "CloseConnect;" in remove
+    assert "CustomMessage('OldDriverRemovalFailed')" in remove
+    assert "mbInformation" in remove
+    assert re.search(r"RegDeleteValue\(HKLM, '\{#StateKey\}', 'Com0comInstalledBy'\)", remove)
+    assert re.search(r"RegDeleteValue\(HKLM, '\{#StateKey\}', 'Com0comFolder'\)", remove)
+    prepare = _procedure("PrepareToInstall")
+    assert "Result := '';" in prepare
+    assert "Result := CustomMessage" not in prepare
+
+
+def test_the_port_list_of_the_old_version_is_deleted():
+    assert "DeleteFile(ExpandConstant('{commonappdata}\\{#AppName}\\ports.json'))" in SCRIPT
+    assert "DeleteOldPortList;" in _procedure("PrepareToInstall")
+    assert "DeleteOldPortList;" in _procedure("CurUninstallStepChanged")
 
 
 def test_logon_entry_starts_the_program_for_every_user():
@@ -70,41 +95,29 @@ def test_logon_entry_starts_the_program_for_every_user():
     )
 
 
-def test_com0com_is_removed_only_when_the_installer_added_it():
-    assert "Com0comInstalledBy" in SCRIPT
-    assert re.search(r"if InstalledCom0comHere then\s+UninstallCom0com", SCRIPT)
-
-
 def test_driver_messages_never_suggest_weakening_windows():
     lowered = SCRIPT.lower()
     for phrase in ("secure boot", "test signing", "testsigning", "bcdedit"):
         assert phrase not in lowered
 
 
-def test_com0com_download_is_pinned_and_verified():
-    assert COM0COM_URL in FETCH
-    assert COM0COM_SHA1 in FETCH
-    assert "Get-FileHash" in FETCH and "SHA1" in FETCH
-
-
 def test_workflow_builds_on_pull_requests_and_releases_tags():
     assert re.search(r"^  pull_request:", WORKFLOW, re.MULTILINE)
     assert re.search(r"tags:\s*\n\s*- \"v\*\"", WORKFLOW)
     assert "runs-on: windows-" in WORKFLOW
-    assert "fetch-com0com.ps1" in WORKFLOW
     assert "pyinstaller" in WORKFLOW.lower()
     assert "ISCC" in WORKFLOW
     assert "actions/upload-artifact" in WORKFLOW
     assert "if: startsWith(github.ref, 'refs/tags/v')" in WORKFLOW
 
 
-def test_com0com_setup_uses_an_unpredictable_admin_only_temp_folder():
+def test_com0com_uninstaller_uses_an_unpredictable_admin_only_temp_folder():
     assert "setup-temp" not in SCRIPT
     assert "Random(" in SCRIPT and "/inheritance:r" in SCRIPT
 
 
-def test_uninstall_closes_connect_before_removing_the_port_pair():
-    assert re.search(r"CloseConnect;\s+RemovePortPair;", SCRIPT)
+def test_uninstall_closes_connect_before_removing_the_old_driver():
+    assert re.search(r"CloseConnect;\s+if InstalledCom0comHere then\s+UninstallCom0com", SCRIPT)
 
 
 def test_license_texts_are_collected_and_installed():
@@ -132,7 +145,7 @@ def test_the_frozen_entry_point_imports_the_program_statically():
 
 
 def test_workflow_starts_the_frozen_program():
-    assert "Start-Process dist/Dongleless/Dongleless.exe -ArgumentList setup" in WORKFLOW
+    assert "Start-Process dist/Dongleless/Dongleless.exe -ArgumentList not-a-command" in WORKFLOW
 
 
 def _run_blocks(workflow: str) -> list[str]:
@@ -245,3 +258,10 @@ def test_installer_signs_only_when_a_sign_tool_is_defined():
         SCRIPT,
         re.MULTILINE,
     )
+
+
+def test_an_upgrade_deletes_the_driver_files_0_2_left_behind():
+    section = SCRIPT.split("[InstallDelete]", 1)[1].split("\n[", 1)[0]
+    assert 'Name: "{app}\\com0com"' in section
+    assert 'Name: "{app}\\licenses\\pyserial.txt"' in section
+    assert SCRIPT.index("[InstallDelete]") < SCRIPT.index("[Icons]")

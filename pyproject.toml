@@ -4,16 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dongleless"
-version = "0.2.0"
+version = "0.3.0"
 description = "Use Lovense Connect with the PC's own Bluetooth, without a dongle."
 requires-python = ">=3.10"
-dependencies = [
-    "pyserial",
-]
+dependencies = []
 
 [tool.setuptools]
 packages = ["dongleless"]
-py-modules = ["sniff"]
 
 [tool.uv]
 # Keeps `uv run` from locking and installing the project: tests run on fakes with only what `--with` names.

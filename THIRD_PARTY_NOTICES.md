@@ -1,17 +1,6 @@
 # Third-party notices
 
-Dongleless is MIT licensed (see `LICENSE`). Its installer and program bundle the third-party software below, each under its own license.
-
-## com0com 2.2.2.0 (x64, signed)
-
-- What: the null-modem virtual serial port driver that provides the port pair Dongleless uses. The installer carries the unmodified `setup.exe`, `ReadMe.txt` and `ReadMe1st.txt` from `com0com-2.2.2.0-x64-fre-signed.zip` and runs `setup.exe` only when com0com is not already installed.
-- Copyright: Vyacheslav Frolov. The driver files in this package were built and signed by Steven William Hatchett.
-- License: GNU General Public License, version 2 (full text below).
-- Project: https://com0com.sourceforge.net/
-- Binary package used: https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/com0com-2.2.2.0-x64-fre-signed.zip/download (SHA1 `91f07a4a4a34f2162057c128f5afebe05e074156`)
-- Source code: https://sourceforge.net/projects/com0com/files/com0com/2.2.2.0/ (`com0com-2.2.2.0.zip` holds the source of this version) and https://sourceforge.net/p/com0com/code/
-
-Dongleless does not modify com0com. It only runs com0com's own `setupc.exe` to create and remove a port pair.
+Dongleless is MIT licensed (see `LICENSE`). Its program bundles the third-party software below, each under its own license.
 
 ## Bundled in Dongleless.exe
 
@@ -19,7 +8,6 @@ Dongleless does not modify com0com. It only runs com0com's own `setupc.exe` to c
 | --- | --- | --- |
 | Python | PSF License 2.0 | https://www.python.org/ |
 | PyInstaller bootloader | GPL-2.0-or-later with the PyInstaller bootloader exception | https://github.com/pyinstaller/pyinstaller |
-| pyserial | BSD-3-Clause | https://github.com/pyserial/pyserial |
 
 The license text of each of these is installed in the `licenses` folder next to the program.
 

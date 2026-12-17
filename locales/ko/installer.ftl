@@ -1,5 +1,3 @@
 # Machine-translated. Corrections welcome.
-Com0comFailed = com0com 드라이버를 설치할 수 없습니다(코드 { $code }). 이 드라이버가 없으면 Dongleless가 작동하지 않습니다.\n\n이 설치 프로그램을 다시 실행하세요. 다시 실패하면 문제를 보고하고 다음 파일을 첨부하세요.\n{ $log }
-DriverBlocked = Windows가 Dongleless에 필요한 com0com 드라이버를 차단했으므로 이 PC에서는 Dongleless가 작동할 수 없습니다.\n\nDongleless는 설치된 상태로 남으며 시계 옆의 아이콘에 이 내용이 표시됩니다. 설정 > 앱 > 설치된 앱에서 제거할 수 있습니다.
 PortSetupFailed = Dongleless가 가상 포트를 만들 수 없습니다(코드 { $code }).\n\nPC를 다시 시작한 후 이 설치 프로그램을 다시 실행하세요. 계속 실패하면 문제를 보고하고 다음 파일을 첨부하세요.\n{ $log }
-PortRemovalFailed = Dongleless가 가상 포트를 제거할 수 없습니다(코드 { $code }). 나머지 제거 작업은 계속됩니다.
+OldDriverRemovalFailed = 이전 버전이 설치한 com0com 드라이버를 Dongleless가 제거할 수 없습니다(코드 { $code }). Dongleless에는 더 이상 필요하지 않으므로 설치를 계속합니다.\n\nDongleless를 제거하면 다시 시도합니다. 문제를 보고하려면 다음 파일을 첨부하세요.\n{ $log }

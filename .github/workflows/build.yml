@@ -44,7 +44,7 @@ jobs:
 
       - name: Run tests
         run: |
-          uv run --with pytest --with pyserial pytest -q
+          uv run --with pytest pytest -q
           uvx ruff check .
 
       - name: Choose version
@@ -64,10 +64,6 @@ jobs:
           }
           "value=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Fetch and verify com0com
-        shell: pwsh
-        run: ./installer/fetch-com0com.ps1 -Destination build/com0com
-
       - name: Fetch, verify and install Inno Setup 7
         shell: pwsh
         run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
@@ -77,7 +73,7 @@ jobs:
         run: |
           uv venv build/venv --python 3.12
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv pip install --python build/venv/Scripts/python.exe pyinstaller pyserial
+          uv pip install --python build/venv/Scripts/python.exe pyinstaller
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build the program with PyInstaller
@@ -106,12 +102,12 @@ jobs:
           --distpath dist --workpath build/pyinstaller --specpath build
           installer/launcher.py
 
-      # `setup` without an action changes nothing and exits 2. A frozen build
+      # An unknown command changes nothing and exits 2. A frozen build
       # with a missing module shows an error window instead and never exits.
       - name: Start the frozen program
         shell: pwsh
         run: |
-          $program = Start-Process dist/Dongleless/Dongleless.exe -ArgumentList setup -PassThru
+          $program = Start-Process dist/Dongleless/Dongleless.exe -ArgumentList not-a-command -PassThru
           if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
           if ($program.ExitCode -ne 2) { throw "Dongleless.exe exited with $($program.ExitCode)" }
 

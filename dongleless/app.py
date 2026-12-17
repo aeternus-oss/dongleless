@@ -1,4 +1,4 @@
-"""The tray program: serve the fake dongle, watch Connect and show how it is going."""
+"""The tray program: watch Connect, unlock it and show how it is going."""
 
 import argparse
 import ctypes
@@ -10,15 +10,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Literal
 
-from dongleless import dongle, ports, texts
 from dongleless import inspect as connect_inspection
+from dongleless import texts
 from dongleless.connect import CdpDebugger, ConnectController, WindowsConnectProcesses
 from dongleless.tray import NativeTray
 
-State = Literal["ready", "waiting", "not_installed", "blocked", "missing", "error"]
+State = Literal["ready", "waiting", "not_installed", "error"]
 
 POLL_SECONDS = 1.0
-SERVER_STOP_SECONDS = 5.0
 # Local\ limits the name to one logon session, so each signed-in user gets an instance.
 INSTANCE_MUTEX = "Local\\Dongleless"
 ERROR_ALREADY_EXISTS = 183
@@ -27,8 +26,6 @@ ICON_COLORS = {
     "ready": "#2e9e44",
     "waiting": "#e0a100",
     "not_installed": "#8a8a8a",
-    "blocked": "#c62828",
-    "missing": "#c62828",
     "error": "#c62828",
 }
 
@@ -36,61 +33,22 @@ logger = logging.getLogger(__name__)
 
 
 class Dongleless:
-    """The running program: the fake dongle on its port and the Connect controller."""
+    """The running program: the Connect controller behind the tray icon."""
 
-    def __init__(self, connect, port_status: Callable, load_pair: Callable, serve: Callable):
+    def __init__(self, connect):
         self._connect = connect
-        self._port_status = port_status
-        self._load_pair = load_pair
-        self._serve = serve
-        self._server: threading.Thread | None = None
-        self._server_stop = threading.Event()
-        self._served_port: str | None = None
 
     def poll(self) -> State:
         try:
-            return self._check()
+            return self._connect.tick()
         # The loop behind the tray icon must outlive any single failed check.
         except Exception:
             logger.exception("Cannot check Dongleless")
             return "error"
 
     def shutdown(self) -> None:
-        """Close Connect first, so the toy disconnects, then stop the fake dongle."""
-        try:
-            self._connect.close()
-        finally:
-            self._stop_server()
-
-    def join_server(self, timeout: float) -> None:
-        if self._server is not None:
-            self._server.join(timeout)
-
-    def _check(self) -> State:
-        pair = self._load_pair()
-        if pair is not None:
-            # Serving before the tick, so a restarted Connect finds the dongle answering.
-            self._serve_port(pair.program_side)
-        connect_state = self._connect.tick()
-        status = self._port_status()
-        if status != "ok":
-            return status
-        if self._server is not None and not self._server.is_alive():
-            return "error"
-        return connect_state
-
-    def _serve_port(self, port_name: str) -> None:
-        if port_name == self._served_port:
-            return
-        self._stop_server()
-        self._server_stop = threading.Event()
-        self._server = threading.Thread(target=self._serve, args=(port_name, self._server_stop), daemon=True)
-        self._server.start()
-        self._served_port = port_name
-
-    def _stop_server(self) -> None:
-        self._server_stop.set()
-        self.join_server(SERVER_STOP_SECONDS)
+        """Close Connect, so the toy disconnects."""
+        self._connect.close()
 
 
 def run_tray(
@@ -158,12 +116,7 @@ def start_tray(claim: Callable[[], bool] = claim_single_instance) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[log_handler(os.environ.get("LOCALAPPDATA"))],
     )
-    program = Dongleless(
-        connect=ConnectController(WindowsConnectProcesses(), CdpDebugger()),
-        port_status=ports.status,
-        load_pair=ports.load,
-        serve=dongle.serve,
-    )
+    program = Dongleless(ConnectController(WindowsConnectProcesses(), CdpDebugger()))
     run_tray(program, texts.for_user(), NativeTray, threading.Event())
     return 0
 
@@ -171,19 +124,11 @@ def start_tray(claim: Callable[[], bool] = claim_single_instance) -> int:
 def main(
     argv: list[str] | None = None,
     tray=start_tray,
-    setup=ports.main,
     inspect=connect_inspection.main,
 ) -> int:
     parser = argparse.ArgumentParser(prog="dongleless")
-    parser.add_argument(
-        "command", nargs="?", default="tray", choices=("tray", "setup", "inspect-connect")
-    )
-    parser.add_argument("action", nargs="?", choices=("install", "uninstall"))
+    parser.add_argument("command", nargs="?", default="tray", choices=("tray", "inspect-connect"))
     arguments = parser.parse_args(argv)
-    if (arguments.command == "setup") != (arguments.action is not None):
-        parser.error("setup takes install or uninstall; other commands take nothing")
-    if arguments.command == "setup":
-        return setup([arguments.action])
     if arguments.command == "inspect-connect":
         return inspect()
     return tray()

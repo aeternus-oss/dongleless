@@ -4,3 +4,5 @@ waiting = Lovense Connect를 기다리는 중입니다. 앱을 열고 몇 초 �
 not_installed = Lovense Connect가 설치되어 있지 않습니다. 설치한 다음 여세요.
 error = 문제가 발생했습니다. Lovense Connect를 닫고 몇 초 기다린 후 다시 여세요.
 quit = 종료
+update_available = 업데이트 있음: 설치하고 다시 시작
+update_restart = 업데이트 중입니다. Dongleless가 자동으로 다시 시작됩니다.

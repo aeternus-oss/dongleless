@@ -19,6 +19,8 @@ pub const COMMAND_LINE_START_BYTES: usize = 1024;
 pub const COMMAND_LINE_LIMIT_BYTES: usize = 1 << 20;
 
 #[cfg(windows)]
+pub mod registry;
+#[cfg(windows)]
 pub mod shell;
 
 /// An opaque kernel handle value.

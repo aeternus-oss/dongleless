@@ -1,6 +1,9 @@
 use dongleless::connect::State;
 use dongleless::texts::Texts;
-use dongleless::tray::{circle_icon, color, Action, Event, Shell, Tray, ICO_HEADER_BYTES};
+use dongleless::tray::{
+    circle_icon, color, Action, Choice, Event, Menu, Request, Shell, Tray, UpdateItem,
+    ICO_HEADER_BYTES,
+};
 
 const AMBER: [u8; 3] = [0xe0, 0xa1, 0x00];
 const GREEN: [u8; 3] = [0x2e, 0x9e, 0x44];
@@ -54,13 +57,13 @@ fn each_state_has_its_colour() {
 enum Call {
     Notify(Action, String, [u8; 3]),
     Remove,
-    Menu(String, String),
+    Menu(String, Option<(String, bool)>, String),
 }
 
 #[derive(Default)]
 struct FakeShell {
     calls: Vec<Call>,
-    picks_quit: bool,
+    picks: Option<Choice>,
     refuses: bool,
 }
 
@@ -78,10 +81,17 @@ impl Shell for FakeShell {
         self.calls.push(Call::Remove);
     }
 
-    fn pick_quit(&mut self, status: &str, quit: &str) -> bool {
-        self.calls
-            .push(Call::Menu(status.to_owned(), quit.to_owned()));
-        self.picks_quit
+    fn pick(&mut self, menu: &Menu<'_>) -> Option<Choice> {
+        let update = menu.update.map(|item| match item {
+            UpdateItem::Offered(text) => (text.to_owned(), true),
+            UpdateItem::Running(text) => (text.to_owned(), false),
+        });
+        self.calls.push(Call::Menu(
+            menu.status.to_owned(),
+            update,
+            menu.quit.to_owned(),
+        ));
+        self.picks
     }
 }
 
@@ -95,10 +105,10 @@ fn the_icon_shows_each_state_and_is_removed_at_the_end() {
     let tray = Tray::new(Texts::load("en"));
     let mut shell = FakeShell::default();
 
-    assert!(!tray.handle(Event::IconMissing, &mut shell));
+    assert_eq!(tray.handle(Event::IconMissing, &mut shell), None);
     tray.set_state(State::Ready);
-    assert!(!tray.handle(Event::Refresh, &mut shell));
-    assert!(!tray.handle(Event::Destroyed, &mut shell));
+    assert_eq!(tray.handle(Event::Refresh, &mut shell), None);
+    assert_eq!(tray.handle(Event::Destroyed, &mut shell), None);
 
     assert_eq!(
         shell.calls,
@@ -128,22 +138,28 @@ fn a_spanish_windows_gets_the_spanish_tooltip() {
 fn the_menu_has_the_state_line_and_quit_and_picking_it_quits() {
     let tray = Tray::new(Texts::load("es"));
     let mut shell = FakeShell {
-        picks_quit: true,
+        picks: Some(Choice::Quit),
         ..FakeShell::default()
     };
     tray.set_state(State::Ready);
 
-    assert!(tray.handle(Event::MenuRequested, &mut shell));
+    assert_eq!(
+        tray.handle(Event::MenuRequested, &mut shell),
+        Some(Request::Quit)
+    );
 
     let status = Texts::load("es").state_text(State::Ready).to_owned();
-    assert_eq!(shell.calls, [Call::Menu(status, "Salir".to_owned())]);
+    assert_eq!(shell.calls, [Call::Menu(status, None, "Salir".to_owned())]);
 }
 
 #[test]
 fn closing_the_menu_without_a_choice_keeps_running() {
     let tray = Tray::new(Texts::load("en"));
 
-    assert!(!tray.handle(Event::MenuRequested, &mut FakeShell::default()));
+    assert_eq!(
+        tray.handle(Event::MenuRequested, &mut FakeShell::default()),
+        None
+    );
 }
 
 #[test]
@@ -151,7 +167,10 @@ fn a_request_to_close_the_window_quits_without_removing_the_icon() {
     let tray = Tray::new(Texts::load("en"));
     let mut shell = FakeShell::default();
 
-    assert!(tray.handle(Event::CloseRequested, &mut shell));
+    assert_eq!(
+        tray.handle(Event::CloseRequested, &mut shell),
+        Some(Request::Quit)
+    );
     assert_eq!(shell.calls, []);
 }
 
@@ -172,6 +191,92 @@ fn the_icon_returns_with_the_current_state_when_explorer_restarts() {
         shell.calls.last(),
         Some(&notified(Action::Add, "en", State::Ready))
     );
+}
+
+fn menu_with_update(texts: &Texts, update: Option<(&str, bool)>) -> Call {
+    Call::Menu(
+        texts.state_text(State::Waiting).to_owned(),
+        update.map(|(text, enabled)| (text.to_owned(), enabled)),
+        texts.quit().to_owned(),
+    )
+}
+
+#[test]
+fn the_menu_offers_no_update_until_one_is_found() {
+    let texts = Texts::load("en");
+    let tray = Tray::new(texts.clone());
+    let mut shell = FakeShell::default();
+
+    tray.handle(Event::MenuRequested, &mut shell);
+    tray.offer_update();
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    assert_eq!(
+        shell.calls,
+        [
+            menu_with_update(&texts, None),
+            menu_with_update(&texts, Some((texts.update_available(), true))),
+        ]
+    );
+}
+
+#[test]
+fn picking_the_update_asks_for_it_once_and_shows_it_running() {
+    let texts = Texts::load("es");
+    let tray = Tray::new(texts.clone());
+    let mut shell = FakeShell {
+        picks: Some(Choice::Update),
+        ..FakeShell::default()
+    };
+    tray.offer_update();
+
+    assert_eq!(
+        tray.handle(Event::MenuRequested, &mut shell),
+        Some(Request::Update)
+    );
+    assert_eq!(tray.handle(Event::MenuRequested, &mut shell), None);
+    assert_eq!(
+        shell.calls.last(),
+        Some(&menu_with_update(
+            &texts,
+            Some((texts.update_restart(), false))
+        ))
+    );
+}
+
+#[test]
+fn a_failed_update_is_offered_again() {
+    let texts = Texts::load("en");
+    let tray = Tray::new(texts.clone());
+    let mut shell = FakeShell {
+        picks: Some(Choice::Update),
+        ..FakeShell::default()
+    };
+    tray.offer_update();
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    tray.update_failed();
+
+    assert_eq!(
+        tray.handle(Event::MenuRequested, &mut shell),
+        Some(Request::Update)
+    );
+}
+
+#[test]
+fn finding_the_update_again_while_it_runs_keeps_it_running() {
+    let texts = Texts::load("en");
+    let tray = Tray::new(texts.clone());
+    let mut shell = FakeShell {
+        picks: Some(Choice::Update),
+        ..FakeShell::default()
+    };
+    tray.offer_update();
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    tray.offer_update();
+
+    assert_eq!(tray.handle(Event::MenuRequested, &mut shell), None);
 }
 
 #[cfg(windows)]

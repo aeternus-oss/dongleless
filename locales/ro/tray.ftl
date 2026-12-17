@@ -4,3 +4,5 @@ waiting = Se așteaptă Lovense Connect. Deschide-l și așteaptă câteva secun
 not_installed = Lovense Connect nu este instalat. Instalează-l, apoi deschide-l.
 error = Ceva nu a mers bine. Închide Lovense Connect, așteaptă câteva secunde și deschide-l din nou.
 quit = Ieșire
+update_available = Actualizare disponibilă: instalează și repornește
+update_restart = Se actualizează. Dongleless repornește singur.

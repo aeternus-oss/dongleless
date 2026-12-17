@@ -196,9 +196,9 @@ fn the_installed_program_is_the_cargo_binary() {
 }
 
 #[test]
-fn the_installer_ships_the_single_cargo_binary_at_version_0_4_0() {
+fn the_installer_ships_the_single_cargo_binary_at_version_0_5_0() {
     let script = script();
-    assert_eq!(define(&script, "AppVersion"), "0.4.0");
+    assert_eq!(define(&script, "AppVersion"), "0.5.0");
     assert_eq!(
         define(&script, "ProgramExe"),
         format!(

@@ -12,7 +12,15 @@ const TAGS: [&str; 12] = [
 const HAND_WRITTEN: [&str; 2] = ["en", "es"];
 const MACHINE_HEADER: &str = "# Machine-translated. Corrections welcome.";
 const WINDOWS_TOOLTIP_LIMIT: usize = 127;
-const KEYS: [&str; 5] = ["ready", "waiting", "not_installed", "error", "quit"];
+const KEYS: [&str; 7] = [
+    "ready",
+    "waiting",
+    "not_installed",
+    "error",
+    "quit",
+    "update_available",
+    "update_restart",
+];
 const STATES: [State; 4] = [
     State::Ready,
     State::Waiting,
@@ -152,7 +160,7 @@ fn translations_say_they_are_machine_made() {
 }
 
 #[test]
-fn every_locale_has_exactly_the_four_states_and_quit() {
+fn every_locale_has_exactly_the_four_states_quit_and_the_update_texts() {
     for tag in TAGS {
         let words = messages(&locales().join(tag).join("tray.ftl")).unwrap();
         let keys: Vec<&str> = words.iter().map(|(key, _)| key.as_str()).collect();
@@ -162,7 +170,11 @@ fn every_locale_has_exactly_the_four_states_and_quit() {
         let shown: Vec<&str> = STATES
             .iter()
             .map(|&state| texts.state_text(state))
-            .chain([texts.quit()])
+            .chain([
+                texts.quit(),
+                texts.update_available(),
+                texts.update_restart(),
+            ])
             .collect();
         let written: Vec<&str> = words.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(shown, written, "{tag}");

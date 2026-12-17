@@ -2,26 +2,36 @@
 
 use std::cell::Cell;
 use std::io;
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+use windows_sys::Win32::Foundation::{
+    GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IsWindow, MB_ICONINFORMATION, MB_OK,
-    MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IsWindow, KillTimer, MB_ICONINFORMATION,
+    MB_OK, MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_NULL, WM_TIMER, WNDCLASSEXW,
 };
+use windows_sys::core::GUID;
 
-use crate::tray::{Action, Choice, Event, ICON_SIZE, Menu, Shell, UpdateItem};
+use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, opens_menu};
 
 const CLASS_NAME: &str = "Dongleless.Tray";
 /// What the notification area sends for mouse events over the icon.
@@ -29,6 +39,11 @@ const TRAY_MESSAGE: u32 = WM_APP;
 const REFRESH_MESSAGE: u32 = WM_APP + 1;
 const STOP_MESSAGE: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
+/// Keeps the user's choice of where the icon sits across updates.
+const ICON_GUID: GUID = GUID::from_u128(0x6d0f4c2a_93b1_4e57_a8c4_1f7e2b9d5a30);
+/// Posted by a second Dongleless so the running one can tell the user where it is.
+const SECOND_INSTANCE_MESSAGE: &str = "Dongleless.SecondInstance";
+const RETRY_TIMER: usize = 1;
 const QUIT_ITEM: usize = 1;
 const UPDATE_ITEM: usize = 2;
 const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
@@ -97,8 +112,40 @@ fn tray_window() -> HWND {
     unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) }
 }
 
+/// The number of the running Windows build, such as 22631.
+pub fn windows_build() -> u32 {
+    // SAFETY: OSVERSIONINFOW is plain data, for which all zero bytes are valid.
+    let mut version: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    version.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+    // SAFETY: `version` is writable and its size is set.
+    unsafe { RtlGetVersion(&mut version) };
+    version.dwBuildNumber
+}
+
+/// Lets a program without a console of its own print to the one it was started from. Fails
+/// harmlessly when there is none.
+pub fn attach_parent_console() {
+    // SAFETY: AttachConsole takes a plain value.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+fn second_instance_message() -> u32 {
+    let name = wide(SECOND_INSTANCE_MESSAGE);
+    // SAFETY: `name` is a NUL-terminated UTF-16 string.
+    unsafe { RegisterWindowMessageW(name.as_ptr()) }
+}
+
 /// The tray of this user as another Dongleless process sees it.
 pub struct WindowsTray;
+
+impl WindowsTray {
+    /// Tells a running tray that Dongleless was opened again; `false` without one.
+    pub fn announce_second_instance(&self) -> bool {
+        let window = tray_window();
+        // SAFETY: posting takes plain values and fails harmlessly once the window is gone.
+        !window.is_null() && unsafe { PostMessageW(window, second_instance_message(), 0, 0) } != 0
+    }
+}
 
 impl crate::app::RunningTray for WindowsTray {
     fn close(&mut self) -> bool {
@@ -162,8 +209,20 @@ impl Poster {
 /// What the window procedure needs, at a stable address while the window lives.
 struct Context<'a> {
     handler: &'a Handler<'a>,
-    icon: Cell<HICON>,
+    icon: IconState,
     taskbar_created: u32,
+    second_instance: u32,
+}
+
+/// What is remembered about the notification area icon between calls.
+struct IconState {
+    handle: Cell<HICON>,
+    /// Windows refuses the GUID of an unsigned program that has moved, so the icon may be
+    /// known by its window and number instead.
+    by_guid: Cell<bool>,
+    version_4: Cell<bool>,
+    /// Where the menu opens, as version 4 reports it.
+    anchor: Cell<Option<POINT>>,
 }
 
 /// The hidden window behind the tray icon. It belongs to the thread that creates it.
@@ -221,8 +280,14 @@ impl<'a> Window<'a> {
         }
         let context = Box::new(Context {
             handler,
-            icon: Cell::new(std::ptr::null_mut()),
+            icon: IconState {
+                handle: Cell::new(std::ptr::null_mut()),
+                by_guid: Cell::new(true),
+                version_4: Cell::new(false),
+                anchor: Cell::new(None),
+            },
             taskbar_created,
+            second_instance: second_instance_message(),
         });
         let pointer: *const Context<'a> = &*context;
         // SAFETY: the box keeps the context in place until `drop` destroys the window.
@@ -269,7 +334,7 @@ impl Drop for Window<'_> {
             // SAFETY: the window is ours, on this thread; its context is still alive.
             unsafe { DestroyWindow(self.window) };
         }
-        let icon = self.context.icon.replace(std::ptr::null_mut());
+        let icon = self.context.icon.handle.replace(std::ptr::null_mut());
         if !icon.is_null() {
             // SAFETY: the icon was created by us and is destroyed once.
             unsafe { DestroyIcon(icon) };
@@ -304,8 +369,24 @@ unsafe extern "system" fn window_procedure(
     };
     if let Some(context) = context {
         let event = match message {
-            TRAY_MESSAGE if lparam as u32 == WM_RBUTTONUP => Some(Event::MenuRequested),
-            TRAY_MESSAGE => None,
+            TRAY_MESSAGE => {
+                let version_4 = context.icon.version_4.get();
+                opens_menu(version_4, lparam as u32 & 0xffff).then(|| {
+                    // Version 4 reports where the icon was used, also by keyboard.
+                    context.icon.anchor.set(version_4.then(|| POINT {
+                        x: i32::from(wparam as u16 as i16),
+                        y: i32::from((wparam >> 16) as u16 as i16),
+                    }));
+                    Event::MenuRequested
+                })
+            }
+            WM_TIMER if wparam == RETRY_TIMER => {
+                // SAFETY: the window is ours; a timer that is gone is ignored.
+                unsafe { KillTimer(window, RETRY_TIMER) };
+                Some(Event::RetryDue)
+            }
+            // The small icon may have another size now.
+            WM_DPICHANGED | WM_DISPLAYCHANGE => Some(Event::Refresh),
             REFRESH_MESSAGE => Some(Event::Refresh),
             WM_CLOSE => Some(Event::CloseRequested),
             WM_DESTROY => Some(Event::Destroyed),
@@ -315,6 +396,7 @@ unsafe extern "system" fn window_procedure(
                 return 0;
             }
             _ if message == context.taskbar_created => Some(Event::IconMissing),
+            _ if message == context.second_instance => Some(Event::SecondInstance),
             // SAFETY: the arguments are those Windows gave this procedure.
             _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
         };
@@ -333,21 +415,63 @@ unsafe extern "system" fn window_procedure(
 
 struct WindowShell<'a> {
     window: HWND,
-    icon: &'a Cell<HICON>,
+    icon: &'a IconState,
 }
 
 impl WindowShell<'_> {
-    fn icon_data(&self) -> NOTIFYICONDATAW {
+    /// The data that names our icon, by GUID or by window and number.
+    fn icon_data(&self, by_guid: bool) -> NOTIFYICONDATAW {
         // SAFETY: NOTIFYICONDATAW is plain data, for which all zero bytes are valid.
         let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
         data.hWnd = self.window;
         data.uID = ICON_ID;
+        if by_guid {
+            data.uFlags = NIF_GUID;
+            data.guidItem = ICON_GUID;
+        }
         data
+    }
+
+    fn send(message: u32, data: &NOTIFYICONDATAW) -> bool {
+        // SAFETY: `data` is initialised and its size is set.
+        unsafe { Shell_NotifyIconW(message, data) != 0 }
+    }
+
+    /// Adds the icon by its GUID, or without it when Windows refuses that.
+    fn add(&self, mut fill: impl FnMut(&mut NOTIFYICONDATAW)) -> bool {
+        for by_guid in [true, false] {
+            let mut data = self.icon_data(by_guid);
+            // An icon left by a process that was killed would make the add fail.
+            Self::send(NIM_DELETE, &data);
+            fill(&mut data);
+            if Self::send(NIM_ADD, &data) {
+                self.icon.by_guid.set(by_guid);
+                let mut version = self.icon_data(by_guid);
+                version.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                let version_4 = Self::send(NIM_SETVERSION, &version);
+                self.icon.version_4.set(version_4);
+                return true;
+            }
+            // Windows may have added it after giving up waiting for Explorer.
+            Self::send(NIM_DELETE, &self.icon_data(by_guid));
+        }
+        false
     }
 }
 
+/// Copies `text` into a fixed field, cut to leave its terminating zero.
+fn copy_text(field: &mut [u16], text: &str) {
+    let room = field.len() - 1;
+    field.fill(0);
+    for (unit, value) in field[..room].iter_mut().zip(text.encode_utf16()) {
+        *unit = value;
+    }
+}
+
+/// An icon of the size written in the header of `image`, the bitmap of an icon file.
 fn create_icon(image: &[u8]) -> Option<HICON> {
+    let side = i32::from_le_bytes(image.get(4..8)?.try_into().ok()?);
     // Windows wants the bitmap on a 4-byte boundary.
     let mut aligned = vec![0u32; image.len().div_ceil(4)];
     for (word, bytes) in aligned.iter_mut().zip(image.chunks(4)) {
@@ -362,8 +486,8 @@ fn create_icon(image: &[u8]) -> Option<HICON> {
             image.len() as u32,
             1,
             ICON_RESOURCE_VERSION,
-            ICON_SIZE as i32,
-            ICON_SIZE as i32,
+            side,
+            side,
             0,
         )
     };
@@ -371,27 +495,32 @@ fn create_icon(image: &[u8]) -> Option<HICON> {
 }
 
 impl Shell for WindowShell<'_> {
-    fn notify(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
+    fn icon_size(&self) -> u32 {
+        // SAFETY: both calls take plain values; the window is ours.
+        let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.window)) };
+        u32::try_from(side).unwrap_or(0).clamp(16, 255)
+    }
+
+    fn show_icon(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
         let Some(icon) = create_icon(image) else {
             log::error!("{}", failure("Cannot create the tray icon"));
             return false;
         };
-        let previous = self.icon.replace(icon);
-        let mut data = self.icon_data();
-        data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        data.uCallbackMessage = TRAY_MESSAGE;
-        data.hIcon = icon;
-        // The last unit stays zero, so a long tooltip is cut and still terminated.
-        let room = data.szTip.len() - 1;
-        for (unit, value) in data.szTip[..room].iter_mut().zip(tooltip.encode_utf16()) {
-            *unit = value;
-        }
-        let message = match action {
-            Action::Add => NIM_ADD,
-            Action::Modify => NIM_MODIFY,
+        let previous = self.icon.handle.replace(icon);
+        let fill = |data: &mut NOTIFYICONDATAW| {
+            data.uFlags |= NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+            data.uCallbackMessage = TRAY_MESSAGE;
+            data.hIcon = icon;
+            copy_text(&mut data.szTip, tooltip);
         };
-        // SAFETY: `data` is initialised and its size is set.
-        let shown = unsafe { Shell_NotifyIconW(message, &data) } != 0;
+        let shown = match action {
+            Action::Add => self.add(fill),
+            Action::Modify => {
+                let mut data = self.icon_data(self.icon.by_guid.get());
+                fill(&mut data);
+                Self::send(NIM_MODIFY, &data)
+            }
+        };
         if !previous.is_null() {
             // SAFETY: the previous icon was created by us and is replaced.
             unsafe { DestroyIcon(previous) };
@@ -399,9 +528,25 @@ impl Shell for WindowShell<'_> {
         shown
     }
 
+    fn retry_after(&mut self, delay: Duration) {
+        let milliseconds = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: the window is ours; setting the same timer again replaces it.
+        if unsafe { SetTimer(self.window, RETRY_TIMER, milliseconds, None) } == 0 {
+            log::error!("{}", failure("Cannot schedule the tray icon"));
+        }
+    }
+
+    fn notify(&mut self, title: &str, body: &str) -> bool {
+        let mut data = self.icon_data(self.icon.by_guid.get());
+        data.uFlags |= NIF_INFO | NIF_SHOWTIP;
+        data.dwInfoFlags = NIIF_INFO;
+        copy_text(&mut data.szInfoTitle, title);
+        copy_text(&mut data.szInfo, body);
+        Self::send(NIM_MODIFY, &data)
+    }
+
     fn remove(&mut self) {
-        // SAFETY: the data names our icon and its size is set.
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &self.icon_data()) };
+        Self::send(NIM_DELETE, &self.icon_data(self.icon.by_guid.get()));
     }
 
     fn pick(&mut self, menu_texts: &Menu<'_>) -> Option<Choice> {
@@ -416,7 +561,8 @@ impl Shell for WindowShell<'_> {
             UpdateItem::Offered(text) => (wide(text), MF_STRING),
             UpdateItem::Running(text) => (wide(text), MF_STRING | MF_GRAYED),
         });
-        let mut cursor = Default::default();
+        let mut cursor: POINT = self.icon.anchor.take().unwrap_or_default();
+        let anchored = cursor.x != 0 || cursor.y != 0;
         // Without the foreground and the empty message the menu does not close when
         // clicking away.
         // SAFETY: the menu and window are ours, the strings are NUL-terminated and
@@ -427,7 +573,9 @@ impl Shell for WindowShell<'_> {
                 AppendMenuW(menu, *flags, UPDATE_ITEM, text.as_ptr());
             }
             AppendMenuW(menu, MF_STRING, QUIT_ITEM, quit.as_ptr());
-            GetCursorPos(&mut cursor);
+            if !anchored {
+                GetCursorPos(&mut cursor);
+            }
             SetForegroundWindow(self.window);
             let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
             let chosen = TrackPopupMenu(

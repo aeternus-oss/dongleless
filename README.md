@@ -30,7 +30,7 @@ Dongleless never changes Lovense's files or shortcuts, and never sends commands 
 2. Run it and choose its language. It installs Dongleless for your user only, by default in `%LOCALAPPDATA%\Programs\Dongleless`, so Windows does not ask for administrator permission. You can choose another folder.
 3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The setup is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page. If you want to be extra sure, you can [check the download](#advanced-check-the-download-optional).
 4. The setup offers a desktop shortcut and starting Dongleless each time you sign in to Windows; both are checked. It adds **Dongleless** to the Start menu and installs no driver.
-5. On the last page, leave **Open Dongleless** checked. A welcome window tells you that Dongleless runs next to the clock that on Windows 11 its icon may be hidden under **^**, and that you can now open Lovense Connect. It appears only after this install, not after an update or at sign-in.
+5. On the last page, leave **Open Dongleless** checked. A welcome window tells you that Dongleless runs next to the clock, that on Windows 11 its icon may be hidden under **^**, and that you can now open Lovense Connect. It appears only after this install, not after an update or at sign-in.
 
 ### Updates
 

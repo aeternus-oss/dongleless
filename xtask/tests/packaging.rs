@@ -271,3 +271,41 @@ fn the_icon_holds_every_size_from_16_to_256_pixels() {
         .collect();
     assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
 }
+
+#[test]
+fn readmes_state_their_version_link_the_privacy_policy_and_need_no_hash_check_to_install() {
+    for (name, install, version) in [
+        ("README.md", "## Install\n", "describe version 0.6.0."),
+        (
+            "README.es.md",
+            "## Instalación\n",
+            "describen la versión 0.6.0.",
+        ),
+    ] {
+        let text = read(name);
+        assert!(text.contains(version), "{name}: {version}");
+        assert!(text.contains("](PRIVACY_POLICY.md)"), "{name}");
+        let (_, steps) = text
+            .split_once(install)
+            .unwrap_or_else(|| panic!("{name} has no install section"));
+        let steps = steps.split("\n#").next().unwrap();
+        assert!(!steps.contains("SHA256SUMS"), "{name}: {steps}");
+        for link in steps.split("](#").skip(1) {
+            let anchor = link.split(')').next().unwrap();
+            assert!(
+                text.lines().any(|line| heading_anchor(line) == anchor),
+                "{name}: #{anchor}"
+            );
+        }
+    }
+}
+
+fn heading_anchor(line: &str) -> String {
+    line.trim_start_matches('#')
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}

@@ -9,9 +9,10 @@ on:
 
 permissions: {}
 
-# A new push to a pull request cancels its older run; main and tags always finish.
+# A new push to a pull request cancels its older run. Every other run has its own group:
+# GitHub drops the older pending run of a shared group even without cancel-in-progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -133,7 +134,7 @@ jobs:
         run: |
           cargo install --locked cargo-bloat@0.12.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $crates = cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20
+          $crates = cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20 --target-dir target/bloat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $rows = @('## Largest crates', '', '```') + $crates + @('```', '')
           $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

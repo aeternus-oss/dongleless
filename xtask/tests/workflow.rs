@@ -633,7 +633,7 @@ fn a_newer_pull_request_run_cancels_the_older_one() {
     let flat = collapse_whitespace(&workflow);
     assert!(
         flat.contains(
-            "concurrency: group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }} cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+            "concurrency: group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }} cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
         ),
         "{flat}"
     );
@@ -747,7 +747,7 @@ fn the_job_summary_lists_the_largest_crates_with_cargo_bloat() {
     let flat = collapse_whitespace(&bloat);
     for wanted in [
         "cargo install --locked cargo-bloat@0.12.1",
-        "cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20",
+        "cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20 --target-dir target/bloat",
         "## Largest crates",
         "$env:GITHUB_STEP_SUMMARY",
     ] {

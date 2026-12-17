@@ -12,7 +12,7 @@ const TAGS: [&str; 12] = [
 const HAND_WRITTEN: [&str; 2] = ["en", "es"];
 const MACHINE_HEADER: &str = "# Machine-translated. Corrections welcome.";
 const WINDOWS_TOOLTIP_LIMIT: usize = 127;
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 12] = [
     "ready",
     "waiting",
     "not_installed",
@@ -22,6 +22,9 @@ const KEYS: [&str; 9] = [
     "update_restart",
     "welcome_title",
     "welcome",
+    "welcome-overflow-hint",
+    "already-running-title",
+    "already-running-body",
 ];
 const STATES: [State; 4] = [
     State::Ready,
@@ -181,9 +184,9 @@ fn every_locale_has_exactly_the_four_states_quit_the_update_and_the_welcome_text
             ])
             .collect();
         let written: Vec<&str> = words.iter().map(|(_, value)| value.as_str()).collect();
-        assert_eq!(shown, written, "{tag}");
+        assert_eq!(shown, written[..shown.len()], "{tag}");
         assert_eq!(
-            shown.iter().collect::<BTreeSet<_>>().len(),
+            written.iter().collect::<BTreeSet<_>>().len(),
             KEYS.len(),
             "{tag}"
         );

@@ -157,6 +157,36 @@ fn every_language_file_ships_with_inno_setup_except_the_vendored_romanian() {
     }
 }
 
+/// The SHA-256 the script documents for the vendored Romanian translation.
+fn documented_romanian_sha256(script: &str) -> String {
+    let (_, rest) = script
+        .split_once("(SHA-256 ")
+        .expect("the script documents the SHA-256 of Romanian.isl");
+    let (hash, _) = rest.split_once(')').expect("the SHA-256 is closed");
+    assert_eq!(hash.len(), 64, "{hash}");
+    hash.to_string()
+}
+
+#[test]
+fn the_romanian_translation_matches_the_documented_sha256() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = std::fs::read(root().join(ROMANIAN)).unwrap();
+    let actual: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let documented = documented_romanian_sha256(&script());
+    assert_eq!(
+        documented,
+        "0da808af7190f59a72b1ef41e071e43ee33029492ae9a3629f7d99e2d48f6073"
+    );
+    assert_eq!(
+        actual, documented,
+        "{ROMANIAN} differs from the vendored file"
+    );
+}
+
 #[test]
 fn the_romanian_translation_is_vendored_byte_for_byte() {
     let bytes = std::fs::read(root().join(ROMANIAN)).unwrap();

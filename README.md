@@ -8,7 +8,7 @@ Dongleless is an independent project. It is not affiliated with, endorsed by or 
 
 ## How it works
 
-Lovense Connect for Windows can already reach toys over the PC's own Bluetooth, but it hides that behind a check for its USB dongle: without one, it shows "Checking for Lovense USB Bluetooth Adapter" and goes no further. Dongleless unlocks Connect in its memory while it runs. It restarts Connect once with a debugging port, then, each second, chooses Bluetooth mode, tells Connect a dongle is connected (`D:107:AABBCCDDEEFF`), and hides the adapter check and the dongle update prompt. Connect then searches for toys over Bluetooth as usual.
+Lovense Connect for Windows can already reach toys over the PC's own Bluetooth, but it hides that behind a check for its USB dongle: without one, it shows "Checking for Lovense USB Bluetooth Adapter" and goes no further. Dongleless unlocks Connect in its memory while it runs. It restarts Connect once with a debugging port, then chooses Bluetooth mode, tells Connect a dongle is connected (`D:107:AABBCCDDEEFF`), and hides the adapter check and the dongle update prompt. Connect then searches for toys over Bluetooth as usual. Dongleless checks Connect every second until it is ready, then every 5 seconds, and runs in Windows' efficiency mode to save battery.
 
 There is no driver, no virtual serial port and no fake dongle: Dongleless only talks to Connect through that debugging port.
 
@@ -24,15 +24,21 @@ Dongleless never changes Lovense's files or shortcuts, and never sends commands 
 
 ## Install
 
-1. Download `Dongleless-Setup-<version>.exe` and `SHA256SUMS` from the [Releases](../../releases) page, and [check the download](#check-the-download).
-2. Open the setup and choose its language. It installs Dongleless for your user only, by default in `%LOCALAPPDATA%\Programs\Dongleless`, so Windows does not ask for administrator permission. You can choose another folder.
-3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The setup is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page.
+These steps are for Dongleless 0.6.0.
+
+1. Download `Dongleless-Setup-<version>.exe` from the latest release on the [Releases](../../releases) page.
+2. Run it. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The setup is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page.
+3. Follow the setup. It uses your Windows language when it can and installs Dongleless for your user only, so Windows does not ask for administrator permission. It installs in `%LOCALAPPDATA%\Programs\Dongleless`; on a first install you can choose another folder.
 4. The setup offers a desktop shortcut and starting Dongleless each time you sign in to Windows; both are checked. It adds **Dongleless** to the Start menu and installs no driver.
 5. On the last page, leave **Open Dongleless** checked. A welcome window tells you that Dongleless runs next to the clock and that you can now open Lovense Connect. It appears only after this install, not after an update or at sign-in.
 
+**Can't see the icon?** On Windows 11 it may be hidden under **^** next to the clock. Click **^** to find it, and drag it onto the taskbar to keep it in view.
+
+If you want to verify the file before running it, see [Advanced: check the download](#advanced-check-the-download). This is optional.
+
 ### Updates
 
-Dongleless checks this repository's [Releases](../../releases) when it starts and every 6 hours. When a newer version exists, right-click the icon: the menu shows **Update available: install it and restart**. Nothing is downloaded until you choose it. Then Dongleless downloads the new setup into `%LOCALAPPDATA%\Dongleless` and checks it against the release's minisign public key and version before it runs anything. A setup that does not match the key, or that was made for another version, is deleted and never runs; the icon keeps working and offers the update again. A setup that matches runs with a progress window and asks nothing: it closes Dongleless and Lovense Connect, installs the update and starts Dongleless again. If the check fails, for example without internet, nothing changes and it tries again later.
+Dongleless checks this repository's [Releases](../../releases) about 90 seconds after it starts, then every 6 hours. When a newer version exists, click the icon: the menu shows **Update available: install it and restart**. Nothing is downloaded until you choose it. Then Dongleless downloads the new setup into `%LOCALAPPDATA%\Dongleless` and checks it against the release's minisign public key and version before it runs anything. A setup that does not match the key, or that was made for another version, is deleted and never runs; the icon keeps working and offers the update again. A setup that matches runs with a progress window and asks nothing: it closes Dongleless and Lovense Connect, installs the update and starts Dongleless again. If a check fails, for example because Wi-Fi is not ready yet at sign-in, nothing changes and it tries again after 1, 5, 15 and 60 minutes, then every 6 hours. It uses Windows' own connection settings, including a system proxy.
 
 ### Upgrading from 0.4 or earlier
 
@@ -40,7 +46,7 @@ Dongleless 0.4 and earlier used another installer, which put the program in `C:\
 
 ### Upgrading from 0.2
 
-Dongleless 0.2 installed the com0com virtual serial port driver and a pair of virtual ports. Dongleless 0.4 removes them when it is installed over 0.2, but only if the Dongleless installer put them there; a com0com you installed yourself stays as it was. If you still have 0.2, install 0.4 over it first, then uninstall 0.4 and install this version. Dongleless works without the driver either way.
+Dongleless 0.2 installed the com0com virtual serial port driver and a pair of virtual ports. Dongleless 0.4 removes them when it is installed over 0.2, but only if the Dongleless installer put them there; a com0com you installed yourself stays as it was. If you still have 0.2, install [Dongleless 0.4](https://github.com/aeternus-oss/dongleless/releases/tag/v0.4.0) over it first, then uninstall 0.4 and install this version. Dongleless works without the driver either way.
 
 ## Use
 
@@ -48,7 +54,9 @@ Dongleless 0.2 installed the com0com virtual serial port driver and a pair of vi
 2. Open Lovense Connect as you always do. Dongleless closes it and opens it again once, with a debugging port, so it can unlock it. This is expected.
 3. When the Dongleless icon next to the clock says **Ready**, choose **Add Toy(s)** in Connect. Connect searches over Bluetooth.
 
-The icon tells you what is happening. Hover over it, or click it, to read the message:
+The icon is next to the clock; on Windows 11 it may be under **^**. It tells you what is happening. Hover over it to read the message, or click it (left or right button) to open its menu, which shows the message too. Each status has its own shape (a check mark, an hourglass, a cross or a dash) as well as its own color.
+
+If you open Dongleless while it is already running, no second icon appears. The running icon shows a notification that says Dongleless is already running and where to find it.
 
 | Icon says | What to do |
 | --- | --- |
@@ -57,7 +65,7 @@ The icon tells you what is happening. Hover over it, or click it, to read the me
 | Lovense Connect is not installed | Install Lovense Connect, then open it. |
 | Something went wrong | Close Lovense Connect, wait a few seconds and open it again. |
 
-To stop, right-click the icon and choose **Quit**. Dongleless closes Lovense Connect first, so your toys disconnect, then exits. It starts again the next time you sign in, or from **Dongleless** in the Start menu.
+To stop, click the icon and choose **Quit**. Dongleless first asks Lovense Connect to close, and forces it only if it is still open after 3 seconds, so your toys disconnect. Then it exits. It starts again the next time you sign in, or from **Dongleless** in the Start menu.
 
 ### Lovense Cam Extension
 
@@ -70,7 +78,7 @@ The Lovense Cam Extension for the browser asks Connect, through Connect's local 
 Dongleless speaks English, Spanish, Brazilian Portuguese, Russian, French, German, Japanese, Italian, Polish, Korean, Simplified Chinese and Romanian. English and Spanish are written by hand; the others are machine-translated, and corrections are welcome.
 
 The icon follows your Windows display languages, in the order Windows lists them: first the exact language (`pt-BR`), then the base language (`pt`), then another variant of the same language (Portuguese from Portugal gets Brazilian Portuguese). Chinese from China or Singapore, or any Simplified Chinese, gets Simplified Chinese; other Chinese variants are skipped. If nothing matches, it uses English. A sentence missing from a translation is shown in English.
-The setup asks for its language when it starts and shows every page in the language you choose.
+The setup uses your Windows language when it can, and shows every page in that language.
 
 If something fails, the log is in `%LOCALAPPDATA%\Dongleless\dongleless.log`. Attach it when you report a problem.
 
@@ -87,9 +95,11 @@ Dongleless installs to `%LOCALAPPDATA%\Programs\Dongleless` unless you chose ano
 | `inspect-connect` | Writes `%LOCALAPPDATA%\Dongleless\connect-inspection.json`, which describes how Lovense Connect is built and where it reaches the dongle. It only reads: it never changes, restarts or closes Connect. Run it while Connect runs under Dongleless, and attach the file when you report that Connect changed. |
 | `--quit` | Closes a running Dongleless icon and a Lovense Connect left with its debugging port, as **Quit** does. The setup and the uninstaller use it. |
 
-## Check the download
+## Advanced: check the download
 
-Each release lists `SHA256SUMS`, the SHA-256 checksums of the setup, of its minisign file `Dongleless-Setup-<version>.exe.minisig` and of `dongleless-<version>.spdx.json`, the SPDX software bill of materials of the source tree and its locked Rust crates. Always check the setup against it before you run it. In PowerShell, in the folder where you saved both files:
+This section is optional. You do not need it to install or use Dongleless.
+
+Each release lists `SHA256SUMS`, the SHA-256 checksums of the setup, of its minisign file `Dongleless-Setup-<version>.exe.minisig` and of `dongleless-<version>.spdx.json`, the SPDX software bill of materials of the source tree and its locked Rust crates. To check the setup, download `SHA256SUMS` from the same release. Then, in PowerShell, in the folder where you saved both files:
 
 ```powershell
 (Get-FileHash .\Dongleless-Setup-<version>.exe -Algorithm SHA256).Hash
@@ -128,9 +138,9 @@ This stops Dongleless and removes the program, its shortcuts and the sign-in ent
 
 Roles: the maintainer of this repository is the author, the reviewer and the approver of every change. Every change reaches `main` through a pull request that passes the `zizmor`, `build` and `secrets` checks, and no one can force-push to `main` or delete it. Releases are built only by `.github/workflows/build.yml` from a `v*` tag, never on a personal computer.
 
-Dongleless releases carry no code signature today. Check each download as described in [Check the download](#check-the-download).
+Dongleless releases carry no code signature today. You can check a download as described in [Advanced: check the download](#advanced-check-the-download).
 
-Privacy: Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates. It reaches GitHub only at `api.github.com`, `github.com` and `*.githubusercontent.com`, has no telemetry and opens no other connection.
+Privacy: Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates. It reaches GitHub only at `api.github.com`, `github.com` and `*.githubusercontent.com`, has no telemetry and opens no other connection. Read the [privacy policy](PRIVACY_POLICY.md).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -140,7 +150,7 @@ Dongleless is released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICE
 
 ## For developers
 
-Dongleless is one Rust program, `Dongleless.exe`, with its code in `src/`. `cargo build --release --target x86_64-pc-windows-msvc` builds it; with no command it starts the tray program, `inspect-connect` writes the inspection report described in [Commands](#commands), and `--version` prints its version. `tray --welcome` starts the icon and shows the welcome window, which the setup asks for after an interactive install, and `--quit` closes a running icon for the setup and the uninstaller. `.github/workflows/build.yml` builds the program on a Windows runner with Cargo and packs it with [Inno Setup](https://jrsoftware.org/isinfo.php) into `Dongleless-Setup-<version>.exe`, with its `.minisig` file; on pull requests as an artifact, and on `v*` tags as release assets. The setup adds and removes the sign-in entry `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. The update check lives in `src/update.rs`: it reads `releases/latest` from the GitHub API with Windows' own TLS, follows redirects only to GitHub hosts, and runs a downloaded setup only after `minisign-verify` accepts it for the offered version. The build fails when `Dongleless.exe` is larger than 6 MiB.
+Dongleless is one Rust program, `Dongleless.exe`, with its code in `src/`. `cargo build --release --target x86_64-pc-windows-msvc` builds it; with no command it starts the tray program, `inspect-connect` writes the inspection report described in [Commands](#commands), and `--version` prints its version. `tray --welcome` starts the icon and shows the welcome window, which the setup asks for after an interactive install, and `--quit` closes a running icon for the setup and the uninstaller. `.github/workflows/build.yml` builds the program on a Windows runner with Cargo and packs it with [Inno Setup](https://jrsoftware.org/isinfo.php) into `Dongleless-Setup-<version>.exe`, with its `.minisig` file; on pull requests as an artifact, and on `v*` tags as release assets. The setup adds and removes the sign-in entry `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. The update check lives in `src/update.rs`: it reads `releases/latest` from the GitHub API through Windows' own HTTP stack (WinHTTP: system proxy and TLS), follows redirects only to GitHub hosts, and runs a downloaded setup only after `minisign-verify` accepts it for the offered version. The build fails when `Dongleless.exe` is larger than 6 MiB.
 
 The tests use fakes, so they run on Linux too; the tests that run the unlock in a fake Connect page also need `node`, and pass without running it when `node` is missing. Before a pull request, run:
 

@@ -23,3 +23,5 @@
 **Setup**: the installer a user downloads and runs, `Dongleless-Setup.exe`.
 
 **Updater**: the part of the running program that finds, verifies and starts a newer Setup.
+
+**Status**: what the icon reports about the Unlock: Ready, Waiting, Not installed or Error.

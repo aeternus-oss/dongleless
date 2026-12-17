@@ -106,7 +106,7 @@ gh attestation verify Dongleless-win-Setup.exe --repo aeternus-oss/dongleless
 
 Open **Settings > Apps > Installed apps**, find **Dongleless** and choose **Uninstall**.
 
-This stops Dongleless and removes the program, its Start menu entry and its sign-in entry. Lovense Connect is not touched.
+This removes the sign-in entry, stops Dongleless and removes the program and its Start menu entry. If Lovense Connect is still running with the debugging port Dongleless opened, the uninstall closes it, as **Quit** does, so your toys disconnect; the next time you open Connect it starts normally. A Connect that Dongleless did not restart is left alone.
 
 ## Risks
 

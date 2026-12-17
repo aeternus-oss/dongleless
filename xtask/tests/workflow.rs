@@ -53,7 +53,17 @@ fn no_driver_is_shipped_or_set_up() {
 
 #[test]
 fn inno_setup_and_the_installer_folder_are_gone() {
-    assert!(!root().join("installer").exists());
+    // Untracked leftovers such as `installer/__pycache__/` may stay in a checkout.
+    let mut leftovers = Vec::new();
+    let folder = root().join("installer");
+    if folder.exists() {
+        support::collect_files(&folder, &mut leftovers);
+    }
+    leftovers.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "iss" || extension == "ps1")
+    });
+    assert!(leftovers.is_empty(), "{leftovers:?}");
     let lowered = workflow().to_lowercase();
     for stale in ["iscc", "inno", "installer/", ".iss", "innosetup"] {
         assert!(!lowered.contains(stale), "{stale}");
@@ -151,6 +161,10 @@ fn the_package_carries_the_license_texts() {
     assert!(workflow.contains("THIRD_PARTY_NOTICES.txt"));
     let stage = collapse_whitespace(&run_block_with(&workflow, "THIRD_PARTY_NOTICES.txt"));
     assert!(stage.contains("THIRD_PARTY_NOTICES.md"), "{stage}");
+    assert!(
+        stage.contains("Copy-Item LICENSE (Join-Path $package 'LICENSE.txt')"),
+        "THIRD_PARTY_NOTICES.txt refers to the MIT license: {stage}"
+    );
     assert!(stage.contains("Dongleless.exe"), "{stage}");
 }
 
@@ -184,12 +198,61 @@ fn ci_installs_the_setup_silently_and_runs_the_installed_program_for_its_version
     assert!(block.contains("'--version'"), "{block}");
     assert!(block.contains("Stop-Process"), "{block}");
     assert!(
+        block.contains("'Dongleless\\current\\LICENSE.txt'"),
+        "{block}"
+    );
+    assert!(
         block.contains("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
         "{block}"
     );
     assert!(block.contains("HKCU:"), "{block}");
     assert!(!workflow.contains("ProgramFiles"));
     assert!(!workflow.contains("-ArgumentList not-a-command"));
+}
+
+#[test]
+fn ci_starts_the_tray_through_the_stub_the_sign_in_entry_names() {
+    let block = collapse_whitespace(&run_block_with(&workflow(), "--silent"));
+    let order = [
+        "$stub = Join-Path $env:LOCALAPPDATA 'Dongleless\\Dongleless.exe'",
+        "Test-Path $path",
+        "if ($entry -ne ('\"' + $stub + '\"'))",
+        "Start-Process $stub",
+        "Where-Object { $_.Path -eq $installed }",
+        "throw \"The stub did not start $installed within 30 seconds\"",
+        "Stop-Process -Force",
+        "'--version'",
+    ];
+    let mut from = 0;
+    for step in order {
+        let found = block[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("{step} is missing or out of order in {block}"));
+        from += found + step.len();
+    }
+}
+
+#[test]
+fn the_stub_has_the_name_of_the_program_the_hook_starts() {
+    // Velopack names the stub after --packTitle; the install hook points the sign-in entry at
+    // the install folder's copy of the running program's file name.
+    let block = collapse_whitespace(&run_block_with(&workflow(), "vpk pack"));
+    assert!(block.contains("--packTitle Dongleless "), "{block}");
+    assert!(block.contains("--mainExe Dongleless.exe "), "{block}");
+}
+
+#[test]
+fn a_prerelease_tag_is_never_released() {
+    let block = collapse_whitespace(&run_block_with(&workflow(), "REF_TYPE"));
+    let tag_branch = block
+        .split_once("if ($env:REF_TYPE -eq 'tag'")
+        .and_then(|(_, rest)| rest.split_once("} else {"))
+        .map(|(tag, _)| tag.to_string())
+        .unwrap_or_else(|| panic!("no tag branch in {block}"));
+    assert!(
+        tag_branch.contains("if ($version -notmatch '^\\d+\\.\\d+\\.\\d+$') { throw"),
+        "{tag_branch}"
+    );
 }
 
 #[test]

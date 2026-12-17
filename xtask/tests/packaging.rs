@@ -169,6 +169,14 @@ fn readmes_describe_the_velopack_setup_and_no_inno_installer() {
     }
 }
 
+#[test]
+fn readmes_open_by_linking_each_other() {
+    let english = read("README.md");
+    let spanish = read("README.es.md");
+    assert!(english.lines().next().unwrap().contains("(README.es.md)"));
+    assert!(spanish.lines().next().unwrap().contains("(README.md)"));
+}
+
 fn python_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
     let entries = std::fs::read_dir(folder)
         .unwrap_or_else(|error| panic!("cannot list {}: {error}", folder.display()));

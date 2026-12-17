@@ -19,10 +19,6 @@ pub fn read_path(path: &Path) -> String {
     text.replace("\r\n", "\n")
 }
 
-pub fn script() -> String {
-    read("installer/dongleless.iss")
-}
-
 pub fn workflow() -> String {
     read(".github/workflows/build.yml")
 }
@@ -41,52 +37,23 @@ pub fn all_workflows() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The messages of a locale's `installer.ftl`, keyed by message name.
-pub fn installer_messages(tag: &str) -> BTreeMap<String, String> {
-    let text = read(&format!("locales/{tag}/installer.ftl"));
-    xtask::messages::parse_ftl(&text)
-        .unwrap_or_else(|error| panic!("{tag}/installer.ftl: {error}"))
-        .into_iter()
-        .collect()
+/// The tag of every folder under `locales/`, sorted.
+pub fn locale_tags() -> Vec<String> {
+    let folder = root().join("locales");
+    let entries = fs::read_dir(&folder)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", folder.display()));
+    let mut tags: Vec<String> = entries
+        .map(|entry| entry.expect("readable locale entry").path())
+        .filter(|path| path.is_dir())
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    tags.sort();
+    tags
 }
 
 /// Every run of whitespace becomes one space, so `a\n   b` reads as `a b`.
 pub fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-pub fn is_word(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
-}
-
-/// The value of `#define <name> "<value>"` in the installer script.
-pub fn define(script: &str, name: &str) -> String {
-    let prefix = format!("#define {name} ");
-    let line = script
-        .lines()
-        .find(|line| line.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("{name} is not defined in dongleless.iss"));
-    line[prefix.len()..].trim_matches('"').to_string()
-}
-
-/// The text of `procedure <name>` or `function <name>` through its closing `end;` line.
-pub fn procedure(script: &str, name: &str) -> String {
-    let lines: Vec<&str> = script.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| {
-            ["procedure ", "function "].iter().any(|keyword| {
-                line.strip_prefix(keyword)
-                    .and_then(|rest| rest.strip_prefix(name))
-                    .is_some_and(|rest| !rest.starts_with(is_word))
-            })
-        })
-        .unwrap_or_else(|| panic!("{name} is not defined in dongleless.iss"));
-    let end = lines[start..]
-        .iter()
-        .position(|line| *line == "end;")
-        .unwrap_or_else(|| panic!("{name} has no closing end;"));
-    lines[start..=start + end].join("\n")
 }
 
 /// The body of a top-level workflow job: the lines after `  <name>:` up to the next job.
@@ -128,16 +95,14 @@ pub fn run_blocks(workflow: &str) -> Vec<String> {
     blocks
 }
 
-/// The text files under `installer/` and `.github/` that a release is built from.
+/// The text files under `.github/` that a release is built from.
 pub fn shipped_text_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for folder in ["installer", ".github"] {
-        collect_files(&root().join(folder), &mut files);
-    }
+    collect_files(&root().join(".github"), &mut files);
     files.retain(|path| {
         path.extension()
             .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| ["iss", "py", "ps1", "yml", "txt", "md"].contains(&extension))
+            .is_some_and(|extension| ["py", "ps1", "yml", "txt", "md"].contains(&extension))
     });
     files.sort();
     files

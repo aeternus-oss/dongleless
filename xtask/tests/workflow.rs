@@ -1,20 +1,31 @@
-//! Checks that the installer, the build workflow and the program agree.
-//!
-//! Two Python checks no longer apply: the frozen entry point (`installer/launcher.py`) is gone
-//! with PyInstaller, and the locales are embedded at build time instead of bundled with
-//! `--add-data`. Their Rust counterparts are `the_installed_program_is_the_cargo_binary` and
-//! `workflow_builds_the_rust_program`.
+//! Checks that the build workflow builds the program, packs it with Velopack, installs it and
+//! publishes every release asset with its checksum, SBOM and attestation.
 
 mod support;
 
-use support::{
-    all_workflows, collapse_whitespace, define, job, procedure, read, root, run_blocks, script,
-    shipped_text_files, workflow,
-};
+use support::{all_workflows, collapse_whitespace, job, read, root, run_blocks, workflow};
 
-const INNO_URL: &str =
-    "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe";
-const INNO_SHA256: &str = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0";
+/// The `vpk` .NET tool must come from the same Velopack release as the `velopack` crate.
+fn velopack_crate_version() -> String {
+    let manifest = read("Cargo.toml");
+    let line = manifest
+        .lines()
+        .find(|line| line.starts_with("velopack = "))
+        .expect("Cargo.toml depends on velopack");
+    let pinned = line.trim_start_matches("velopack = ").trim_matches('"');
+    pinned
+        .strip_prefix('=')
+        .unwrap_or_else(|| panic!("velopack is not pinned with '=': {line}"))
+        .to_string()
+}
+
+/// The text of the first `run:` block that contains `needle`.
+fn run_block_with(workflow: &str, needle: &str) -> String {
+    run_blocks(workflow)
+        .into_iter()
+        .find(|block| block.contains(needle))
+        .unwrap_or_else(|| panic!("no run block contains {needle}"))
+}
 
 /// Split so that this file does not contain what it forbids.
 fn driver_shipping_traces() -> [String; 4] {
@@ -28,7 +39,7 @@ fn driver_shipping_traces() -> [String; 4] {
 
 #[test]
 fn no_driver_is_shipped_or_set_up() {
-    for path in shipped_text_files() {
+    for path in support::shipped_text_files() {
         let text = support::read_path(&path);
         for trace in driver_shipping_traces() {
             assert!(
@@ -38,72 +49,18 @@ fn no_driver_is_shipped_or_set_up() {
             );
         }
     }
-    let script = ["fetch-", "com0com.ps1"].concat();
-    assert!(!root().join("installer").join(script).exists());
 }
 
 #[test]
-fn old_driver_is_removed_before_files_are_copied_only_when_dongleless_installed_it() {
-    let script = script();
-    let prepare = collapse_whitespace(&procedure(&script, "PrepareToInstall"));
-    assert!(prepare.contains("if InstalledCom0comHere then RemoveOldDriver;"));
-    let calls = script
-        .lines()
-        .filter(|line| line.starts_with(char::is_whitespace) && line.trim() == "RemoveOldDriver;")
-        .count();
-    assert_eq!(calls, 1);
-    let installed_here = procedure(&script, "InstalledCom0comHere");
-    assert!(installed_here.contains("'Com0comInstalledBy'"));
-    assert!(installed_here.contains("(InstalledBy = '{#AppName}')"));
-}
-
-#[test]
-fn old_driver_removal_runs_com0com_uninstaller_from_the_recorded_folder() {
-    let script = script();
-    let uninstall = procedure(&script, "UninstallCom0com");
-    assert!(uninstall.contains("'Com0comFolder'"));
-    assert!(uninstall.contains("uninstall.exe"));
-    assert_eq!(define(&script, "Com0comFolder"), "{commonpf64}\\com0com");
-}
-
-#[test]
-fn a_failed_old_driver_removal_warns_and_the_installation_goes_on() {
-    let script = script();
-    let remove = procedure(&script, "RemoveOldDriver");
-    assert!(remove.contains("CloseConnect;"));
-    assert!(remove.contains("CustomMessage('OldDriverRemovalFailed')"));
-    assert!(remove.contains("mbInformation"));
-    assert!(remove.contains("RegDeleteValue(HKLM, '{#StateKey}', 'Com0comInstalledBy')"));
-    assert!(remove.contains("RegDeleteValue(HKLM, '{#StateKey}', 'Com0comFolder')"));
-    let prepare = procedure(&script, "PrepareToInstall");
-    assert!(prepare.contains("Result := '';"));
-    assert!(!prepare.contains("Result := CustomMessage"));
-}
-
-#[test]
-fn the_port_list_of_the_old_version_is_deleted() {
-    let script = script();
-    assert!(
-        script.contains("DeleteFile(ExpandConstant('{commonappdata}\\{#AppName}\\ports.json'))")
-    );
-    assert!(procedure(&script, "PrepareToInstall").contains("DeleteOldPortList;"));
-    assert!(procedure(&script, "CurUninstallStepChanged").contains("DeleteOldPortList;"));
-}
-
-#[test]
-fn logon_entry_starts_the_program_for_every_user() {
-    assert!(script().contains(
-        "Root: HKLM; Subkey: \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\"; \
-         ValueType: string; ValueName: \"{#AppName}\"; \
-         ValueData: \"\"\"{app}\\{#AppExe}\"\"\"; Flags: uninsdeletevalue"
-    ));
-}
-
-#[test]
-fn driver_messages_never_suggest_weakening_windows() {
-    let lowered = script().to_lowercase();
-    for phrase in ["secure boot", "test signing", "testsigning", "bcdedit"] {
-        assert!(!lowered.contains(phrase), "{phrase}");
+fn inno_setup_and_the_installer_folder_are_gone() {
+    assert!(!root().join("installer").exists());
+    let lowered = workflow().to_lowercase();
+    for stale in ["iscc", "inno", "installer/", ".iss", "innosetup"] {
+        assert!(!lowered.contains(stale), "{stale}");
+    }
+    for tag in support::locale_tags() {
+        let source = root().join("locales").join(&tag).join("installer.ftl");
+        assert!(!source.exists(), "{}", source.display());
     }
 }
 
@@ -115,7 +72,7 @@ fn workflow_builds_on_pull_requests_and_releases_tags() {
         .any(|line| line.starts_with("  pull_request:")));
     assert!(collapse_whitespace(&workflow).contains("tags: - \"v*\""));
     assert!(workflow.contains("runs-on: windows-"));
-    assert!(workflow.contains("ISCC"));
+    assert!(workflow.contains("vpk pack"));
     assert!(workflow.contains("actions/upload-artifact"));
     assert!(workflow.contains("if: startsWith(github.ref, 'refs/tags/v')"));
 }
@@ -139,24 +96,62 @@ fn workflow_reads_the_version_from_cargo_toml() {
 }
 
 #[test]
-fn com0com_uninstaller_uses_an_unpredictable_admin_only_temp_folder() {
-    let script = script();
-    assert!(!script.contains("setup-temp"));
-    assert!(script.contains("Random(") && script.contains("/inheritance:r"));
+fn vpk_is_pinned_to_the_velopack_crate_version() {
+    let version = velopack_crate_version();
+    let install = collapse_whitespace(&run_block_with(&workflow(), "dotnet tool install"));
+    assert!(install.contains("vpk --version"), "{install}");
+    assert!(
+        install.contains(&format!("vpk --version {version} ")),
+        "{install} does not pin vpk {version}"
+    );
 }
 
 #[test]
-fn uninstall_closes_connect_before_removing_the_old_driver() {
-    assert!(collapse_whitespace(&script())
-        .contains("CloseConnect; if InstalledCom0comHere then UninstallCom0com"));
+fn an_earlier_velopack_release_is_downloaded_before_packing_when_one_exists() {
+    let workflow = workflow();
+    let download = workflow
+        .find("vpk download github")
+        .expect("the workflow runs vpk download github");
+    let pack = workflow
+        .find("vpk pack")
+        .expect("the workflow runs vpk pack");
+    assert!(download < pack);
+    let block = collapse_whitespace(&run_block_with(&workflow, "vpk download github"));
+    assert!(block.contains("releases.win.json"), "{block}");
+    assert!(block.contains("--repoUrl"), "{block}");
+    assert!(block.contains("--channel win"), "{block}");
+    assert!(
+        block.contains("No earlier Velopack release"),
+        "the first Velopack release has none to download: {block}"
+    );
 }
 
 #[test]
-fn license_texts_are_installed() {
-    assert!(script().contains(
-        "Source: \"..\\THIRD_PARTY_NOTICES.md\"; DestDir: \"{app}\"; \
-         DestName: \"THIRD_PARTY_NOTICES.txt\""
-    ));
+fn vpk_pack_builds_a_per_user_setup_with_a_start_menu_entry_from_the_cargo_binary() {
+    let block = collapse_whitespace(&run_block_with(&workflow(), "vpk pack"));
+    for option in [
+        "--packId Dongleless",
+        "--packTitle Dongleless",
+        "--packVersion $env:APP_VERSION",
+        "--mainExe Dongleless.exe",
+        "--channel win",
+        "--shortcuts StartMenuRoot",
+        "--noPortable",
+    ] {
+        assert!(block.contains(option), "{option} is missing from {block}");
+    }
+    assert!(!block.contains("--msi"), "{block}");
+    let manifest = collapse_whitespace(&read("Cargo.toml"));
+    assert!(manifest.contains("[[bin]] name = \"Dongleless\""));
+}
+
+#[test]
+fn the_package_carries_the_license_texts() {
+    let workflow = workflow();
+    assert!(workflow.contains("THIRD_PARTY_NOTICES.txt"));
+    let stage = collapse_whitespace(&run_block_with(&workflow, "THIRD_PARTY_NOTICES.txt"));
+    assert!(stage.contains("THIRD_PARTY_NOTICES.md"), "{stage}");
+    assert!(stage.contains("Dongleless.exe"), "{stage}");
 }
 
 #[test]
@@ -178,62 +173,37 @@ fn repository_carries_licence_notices_and_user_instructions() {
 }
 
 #[test]
-fn no_code_line_starts_with_a_bracket() {
-    // Inno Setup reads such a line as a section tag and stops compiling.
-    let script = script();
-    let (_, code) = script
-        .split_once("\n[Code]\n")
-        .expect("dongleless.iss has a [Code] section");
-    assert!(!code.lines().any(|line| line.trim_start().starts_with('[')));
-}
-
-#[test]
-fn the_installed_program_is_the_cargo_binary() {
-    let script = script();
-    assert_eq!(define(&script, "AppExe"), "Dongleless.exe");
-    let manifest = collapse_whitespace(&read("Cargo.toml"));
-    assert!(manifest.contains("[[bin]] name = \"Dongleless\""));
-}
-
-#[test]
-fn the_installer_ships_the_single_cargo_binary_at_version_0_5_0() {
-    let script = script();
-    assert_eq!(define(&script, "AppVersion"), "0.5.0");
-    assert_eq!(
-        define(&script, "ProgramExe"),
-        format!(
-            "..\\target\\x86_64-pc-windows-msvc\\release\\{}",
-            define(&script, "AppExe")
-        )
-    );
-    assert!(
-        script.contains("Source: \"{#ProgramExe}\"; DestDir: \"{app}\"; Flags: ignoreversion\n")
-    );
-    assert!(!script.contains("ProgramDir") && !script.contains("recursesubdirs"));
-    assert!(!script.to_lowercase().contains("pyinstaller"));
-}
-
-#[test]
-fn an_upgrade_deletes_the_files_the_python_build_left_behind() {
-    let script = script();
-    let (_, after) = script.split_once("[InstallDelete]").unwrap();
-    let section = after.split("\n[").next().unwrap();
-    assert!(section.contains("Type: filesandordirs; Name: \"{app}\\_internal\""));
-    assert!(section.contains("Type: filesandordirs; Name: \"{app}\\licenses\""));
-}
-
-#[test]
-fn the_installer_version_matches_cargo_toml() {
-    let manifest = read("Cargo.toml");
-    let version_line = format!("version = \"{}\"", define(&script(), "AppVersion"));
-    assert!(manifest.lines().any(|line| line == version_line));
-}
-
-#[test]
-fn workflow_runs_the_installed_program_for_its_version() {
+fn ci_installs_the_setup_silently_and_runs_the_installed_program_for_its_version() {
     let workflow = workflow();
-    assert!(workflow.contains("Dongleless.exe --version"));
+    let block = collapse_whitespace(&run_block_with(&workflow, "--silent"));
+    assert!(block.contains("Dongleless-win-Setup.exe"), "{block}");
+    assert!(
+        block.contains("Join-Path $env:LOCALAPPDATA 'Dongleless\\current\\Dongleless.exe'"),
+        "{block}"
+    );
+    assert!(block.contains("'--version'"), "{block}");
+    assert!(block.contains("Stop-Process"), "{block}");
+    assert!(
+        block.contains("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+        "{block}"
+    );
+    assert!(block.contains("HKCU:"), "{block}");
+    assert!(!workflow.contains("ProgramFiles"));
     assert!(!workflow.contains("-ArgumentList not-a-command"));
+}
+
+#[test]
+fn the_staged_feed_lists_only_the_assets_of_this_version() {
+    let block = collapse_whitespace(&run_block_with(&workflow(), "$feed.Assets"));
+    for name in [
+        "releases.win.json",
+        "assets.win.json",
+        "RELEASES",
+        "Dongleless-win-Setup.exe",
+    ] {
+        assert!(block.contains(name), "{name} is not staged: {block}");
+    }
+    assert!(block.contains("$_.Version -eq $env:APP_VERSION"), "{block}");
 }
 
 #[test]
@@ -327,7 +297,8 @@ fn workflows_start_with_no_permissions_and_checkouts_keep_no_credentials() {
 #[test]
 fn build_job_reads_only_and_runs_on_windows_2025() {
     let workflow = workflow();
-    let build = job(&workflow, "installer");
+    let build = job(&workflow, "build");
+    assert!(build.contains("    name: build\n"));
     assert!(build.contains("runs-on: windows-2025"));
     let flat = collapse_whitespace(&build);
     assert!(
@@ -340,6 +311,14 @@ fn build_job_reads_only_and_runs_on_windows_2025() {
 }
 
 #[test]
+fn the_build_job_publishes_nothing() {
+    let build = job(&workflow(), "build");
+    for publishing in ["gh release", "vpk upload", "attest-build-provenance"] {
+        assert!(!build.contains(publishing), "{publishing}");
+    }
+}
+
+#[test]
 fn release_job_runs_only_for_tags_with_release_permissions() {
     let workflow = workflow();
     let release = job(&workflow, "release");
@@ -347,7 +326,7 @@ fn release_job_runs_only_for_tags_with_release_permissions() {
     for permission in ["contents: write", "id-token: write", "attestations: write"] {
         assert!(release.contains(permission), "{permission}");
     }
-    assert!(release.contains("needs:"));
+    assert!(release.contains("needs: [zizmor, build]"));
     assert!(!run_blocks(&workflow).join("\n").contains("github.ref_name"));
     assert!(workflow.contains("REF_NAME: ${{ github.ref_name }}"));
 }
@@ -361,8 +340,28 @@ fn release_publishes_checksums_sbom_and_provenance_with_instructions() {
     assert!(release.contains("if: github.event.repository.visibility == 'public'"));
     assert!(workflow.contains(".spdx.json") && workflow.contains("anchore/sbom-action@"));
     assert!(release.contains("sha256sum -c SHA256SUMS --ignore-missing"));
-    assert!(release.contains("gh attestation verify"));
+    assert!(release.contains("gh attestation verify Dongleless-win-Setup.exe"));
     assert!(release.contains("--repo aeternus-oss/dongleless"));
+}
+
+#[test]
+fn release_requires_the_velopack_assets_and_checks_every_uploaded_file() {
+    let workflow = workflow();
+    let release = job(&workflow, "release");
+    let sums = collapse_whitespace(&run_block_with(&release, "> SHA256SUMS"));
+    for name in [
+        "Dongleless-win-Setup.exe",
+        "releases.win.json",
+        "assets.win.json",
+        "RELEASES",
+        "-full.nupkg",
+    ] {
+        assert!(sums.contains(name), "{name} is not required: {sums}");
+    }
+    assert!(sums.contains("sha256sum -- * > SHA256SUMS"), "{sums}");
+    let create = collapse_whitespace(&run_block_with(&release, "gh release create"));
+    assert!(create.contains("\"$ASSETS_DIR\"/*"), "{create}");
+    assert!(!create.contains("Dongleless-Setup-"), "{create}");
 }
 
 #[test]
@@ -387,44 +386,7 @@ fn dependabot_updates_the_actions() {
 }
 
 #[test]
-fn inno_setup_7_download_is_pinned_and_verified() {
-    let fetch = read("installer/fetch-innosetup.ps1");
-    assert!(fetch.contains(INNO_URL));
-    assert!(fetch.contains(INNO_SHA256));
-    assert!(fetch.contains("Get-FileHash") && fetch.contains("SHA256"));
-    assert!(fetch.contains("/VERYSILENT"));
-    assert!(workflow().contains("fetch-innosetup.ps1"));
-}
-
-#[test]
-fn installer_signs_only_when_a_sign_tool_is_defined() {
-    let script = format!("\n{}\n", script());
-    assert!(script.contains(
-        "\n#ifdef SignToolName\nSignTool={#SignToolName}\nSignedUninstaller=yes\n#endif\n"
-    ));
-}
-
-#[test]
-fn an_upgrade_deletes_the_driver_files_0_2_left_behind() {
-    let script = script();
-    let (_, after) = script
-        .split_once("[InstallDelete]")
-        .expect("dongleless.iss has an [InstallDelete] section");
-    let section = after.split("\n[").next().unwrap();
-    assert!(section.contains("Name: \"{app}\\com0com\""));
-    assert!(section.contains("Name: \"{app}\\licenses\\pyserial.txt\""));
-    assert!(script.find("[InstallDelete]").unwrap() < script.find("[Icons]").unwrap());
-}
-
-#[test]
-fn support_helpers_read_procedures_jobs_and_run_blocks() {
-    let pascal = "procedure Foo;\nbegin\n  Bar;\nend;\nprocedure FooBar;\nend;\n";
-    assert_eq!(
-        procedure(pascal, "Foo"),
-        "procedure Foo;\nbegin\n  Bar;\nend;"
-    );
-    assert_eq!(procedure(pascal, "FooBar"), "procedure FooBar;\nend;");
-
+fn support_helpers_read_jobs_and_run_blocks() {
     let yaml = "jobs:\n  first:\n    steps:\n      - run: echo one\n      - run: |\n          echo two\n        shell: bash\n  second:\n    x: 1\n";
     assert_eq!(
         job(yaml, "first"),

@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use dongleless::connect::State;
 use dongleless::texts::{Texts, choose};
-use fluent_bundle::FluentResource;
+
+/// The build script, compiled here without its `main` to reach the .ftl compiler.
+#[path = "../build.rs"]
+mod build_script;
 
 const TAGS: [&str; 12] = [
     "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ro", "ru", "zh-Hans",
@@ -48,7 +51,7 @@ fn messages(path: &Path) -> Result<Vec<(String, String)>, String> {
         let (key, value) = (key.trim_end(), value.trim());
         let readable = !key.contains(char::is_whitespace)
             && !value.is_empty()
-            && FluentResource::try_new(line.to_owned()).is_ok()
+            && fluent_syntax::parser::parse(line).is_ok()
             && placeables(value).is_some()
             && !found.iter().any(|(seen, _)| seen == key);
         if !readable {
@@ -225,12 +228,82 @@ fn a_language_gets_its_texts_and_an_unsupported_one_gets_english() {
     }
 }
 
+/// The .ftl compiler's view of a `locales/` folder holding these `tray.ftl` files.
+fn compiled(files: &[(&str, &str)]) -> Result<build_script::Locales, String> {
+    let root = tempfile::tempdir().unwrap();
+    for (tag, content) in files {
+        fs::create_dir(root.path().join(tag)).unwrap();
+        fs::write(root.path().join(tag).join("tray.ftl"), content).unwrap();
+    }
+    build_script::compile(root.path())
+}
+
+fn owned(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
 #[test]
 fn missing_messages_fall_back_to_english() {
-    let texts = Texts::from_ftl("ready = Ready\nquit = Quit\n", "quit = Salir\n");
+    let locales = compiled(&[
+        ("en", "ready = Ready\nquit = Quit\n"),
+        ("es", "quit = Salir\n"),
+    ])
+    .unwrap();
 
-    assert_eq!(texts.state_text(State::Ready), "Ready");
-    assert_eq!(texts.quit(), "Salir");
+    assert_eq!(
+        locales["es"],
+        owned(&[("ready", "Ready"), ("quit", "Salir")])
+    );
+}
+
+#[test]
+fn any_added_message_is_compiled_with_its_placeables() {
+    let locales = compiled(&[(
+        "en",
+        "# A comment\nalready-running-title = Already running\nfailed = Code {$code}.\n\
+         long =\n    First\n    second\n",
+    )])
+    .unwrap();
+
+    assert_eq!(
+        locales["en"],
+        owned(&[
+            ("already-running-title", "Already running"),
+            ("failed", "Code { $code }."),
+            ("long", "First\nsecond"),
+        ])
+    );
+}
+
+#[test]
+fn an_invalid_ftl_file_fails_the_build_naming_it() {
+    for broken in [
+        "quit = { $code",
+        "no equals sign",
+        "quit =",
+        "quit = { \"x\" }",
+        "quit = { $n ->\n   *[other] x\n}",
+        "quit = Quit\n    .title = x",
+        "-term = x",
+        "quit = a\nquit = b",
+    ] {
+        let error = compiled(&[("en", "quit = Quit\n"), ("es", broken)]).unwrap_err();
+        assert!(
+            error.contains("es") && error.contains("tray.ftl"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_message_is_found_by_its_key_and_an_unknown_key_returns_the_key() {
+    let texts = Texts::load("es");
+
+    assert_eq!(texts.get("quit"), "Salir");
+    assert_eq!(texts.get("no-such-key"), "no-such-key");
 }
 
 #[test]

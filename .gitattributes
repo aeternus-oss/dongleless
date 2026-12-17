@@ -1,0 +1,2 @@
+# Tests compare file contents with "\n" line ends, so Windows checkouts keep them.
+* text=auto eol=lf

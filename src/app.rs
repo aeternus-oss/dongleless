@@ -1,17 +1,23 @@
 //! The tray program: watch Connect, unlock it and show how it is going.
 
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::cdp::Debugger;
-use crate::connect::{ConnectController, ConnectProcesses, State};
-use crate::texts::Texts;
+use crate::cdp::{Debugger, DebuggerError};
+use crate::connect::{ConnectController, ConnectProcess, ConnectProcesses, State};
+use crate::texts::{self, Texts};
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// A Ready Connect only needs to be noticed when it closes or restarts.
+pub const READY_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// How many messages are kept while there is no log file yet.
+const EARLY_MESSAGES: usize = 100;
 /// `Local\` limits the name to one logon session, so each signed-in user gets an instance.
 pub const INSTANCE_MUTEX: &str = "Local\\Dongleless";
 pub const LOG_BYTES: u64 = 1_000_000;
@@ -31,6 +37,10 @@ pub trait Program {
     fn poll(&mut self) -> State;
     /// Closes Connect, so the toy disconnects.
     fn shutdown(&mut self);
+    /// What went wrong with the debugging port in the last check.
+    fn last_error(&self) -> Option<String> {
+        None
+    }
 }
 
 impl<P: ConnectProcesses, D: Debugger> Program for ConnectController<P, D> {
@@ -43,6 +53,97 @@ impl<P: ConnectProcesses, D: Debugger> Program for ConnectController<P, D> {
     }
 }
 
+type LastError = Rc<RefCell<Option<String>>>;
+
+/// Connect's processes, logging each restart.
+struct LoggedRestarts<P>(P);
+
+impl<P: ConnectProcesses> ConnectProcesses for LoggedRestarts<P> {
+    fn is_installed(&mut self) -> bool {
+        self.0.is_installed()
+    }
+
+    fn running(&mut self) -> io::Result<Vec<ConnectProcess>> {
+        self.0.running()
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        self.0.close()
+    }
+
+    fn start(&mut self, debugging_port: u16) -> io::Result<()> {
+        log::info!("Restarting Lovense Connect with debugging port {debugging_port}");
+        self.0.start(debugging_port)
+    }
+}
+
+/// A debugger that remembers its latest error.
+struct RememberedErrors<D> {
+    debugger: D,
+    last_error: LastError,
+}
+
+impl<D> RememberedErrors<D> {
+    fn remember<T>(&self, result: Result<T, DebuggerError>) -> Result<T, DebuggerError> {
+        if let Err(error) = &result {
+            self.last_error.replace(Some(error.to_string()));
+        }
+        result
+    }
+}
+
+impl<D: Debugger> Debugger for RememberedErrors<D> {
+    fn pages(&mut self, port: u16) -> Result<Vec<String>, DebuggerError> {
+        let pages = self.debugger.pages(port);
+        self.remember(pages)
+    }
+
+    fn evaluate(
+        &mut self,
+        port: u16,
+        page: &str,
+        expression: &str,
+    ) -> Result<serde_json::Value, DebuggerError> {
+        let value = self.debugger.evaluate(port, page, expression);
+        self.remember(value)
+    }
+}
+
+/// The watched Connect, which logs its restarts and can tell why a check failed.
+pub struct Diagnosed<P: ConnectProcesses, D: Debugger> {
+    controller: ConnectController<LoggedRestarts<P>, RememberedErrors<D>>,
+    last_error: LastError,
+}
+
+impl<P: ConnectProcesses, D: Debugger> Diagnosed<P, D> {
+    pub fn new(processes: P, debugger: D) -> Self {
+        let last_error = LastError::default();
+        let debugger = RememberedErrors {
+            debugger,
+            last_error: Rc::clone(&last_error),
+        };
+        Self {
+            controller: ConnectController::new(LoggedRestarts(processes), debugger),
+            last_error,
+        }
+    }
+}
+
+impl<P: ConnectProcesses, D: Debugger> Program for Diagnosed<P, D> {
+    fn poll(&mut self) -> State {
+        self.last_error.take();
+        self.controller.tick()
+    }
+
+    fn shutdown(&mut self) {
+        self.controller.close();
+    }
+
+    fn last_error(&self) -> Option<String> {
+        self.last_error.borrow().clone()
+    }
+}
+
 struct OnDrop<F: FnMut()>(F);
 
 impl<F: FnMut()> Drop for OnDrop<F> {
@@ -51,14 +152,23 @@ impl<F: FnMut()> Drop for OnDrop<F> {
     }
 }
 
-/// Polls `program` every `interval`, publishing each change from [`State::Waiting`], until
-/// `quit` is heard; then shuts it down. `stop` runs however this ends.
+/// How long to wait before checking a Connect in `state` again.
+pub fn poll_interval(state: State) -> Duration {
+    match state {
+        State::Ready => READY_POLL_INTERVAL,
+        State::Waiting | State::NotInstalled | State::Error => POLL_INTERVAL,
+    }
+}
+
+/// Polls `program`, waiting `interval` of the latest state in between, and logs and publishes
+/// each change from [`State::Waiting`], until `quit` is heard, which ends the wait at once;
+/// then shuts it down. `stop` runs however this ends.
 ///
 /// Polling and shutting down share this thread, so quitting cannot race a Connect restart.
 pub fn watch(
     program: &mut impl Program,
     quit: &Receiver<()>,
-    interval: Duration,
+    interval: impl Fn(State) -> Duration,
     mut publish: impl FnMut(State),
     stop: impl FnMut(),
 ) {
@@ -68,9 +178,15 @@ pub fn watch(
         let state = program.poll();
         if state != shown {
             shown = state;
+            log::info!("State: {state:?}");
+            if state == State::Error
+                && let Some(error) = program.last_error()
+            {
+                log::info!("Last debugging port error: {error}");
+            }
             publish(state);
         }
-        if quit.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
+        if quit.recv_timeout(interval(state)) != Err(RecvTimeoutError::Timeout) {
             break;
         }
     }
@@ -140,6 +256,7 @@ pub struct LogFile {
     path: PathBuf,
     file: File,
     limit: u64,
+    rotation_failed: bool,
 }
 
 impl LogFile {
@@ -149,16 +266,32 @@ impl LogFile {
         fs::create_dir_all(&folder)?;
         let path = folder.join("dongleless.log");
         let file = append_to(&path)?;
-        Ok(Self { path, file, limit })
+        Ok(Self {
+            path,
+            file,
+            limit,
+            rotation_failed: false,
+        })
     }
 
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
         let size = self.file.metadata()?.len();
         if size > 0 && size + line.len() as u64 >= self.limit {
-            fs::rename(&self.path, self.path.with_extension("log.1"))?;
-            self.file = append_to(&self.path)?;
+            // A copy another program holds open cannot be replaced; the lines then go on
+            // in the full log rather than being lost.
+            if let Err(error) = self.rotate()
+                && !std::mem::replace(&mut self.rotation_failed, true)
+            {
+                writeln!(self.file, "Cannot rotate the log: {error}")?;
+            }
         }
         writeln!(self.file, "{line}")
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        fs::rename(&self.path, self.path.with_extension("log.1"))?;
+        self.file = append_to(&self.path)?;
+        Ok(())
     }
 }
 
@@ -166,28 +299,84 @@ fn append_to(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
+/// Where the logger's lines go.
+enum Sink {
+    /// The log is not open yet, so the first lines wait for it.
+    Early(Vec<String>),
+    File(LogFile),
+    Console,
+}
+
+impl Sink {
+    fn write(&mut self, line: String) {
+        let written = match self {
+            Self::Early(lines) => {
+                if lines.len() < EARLY_MESSAGES {
+                    lines.push(line);
+                }
+                return;
+            }
+            Self::File(file) => file.write_line(&line).is_ok(),
+            Self::Console => false,
+        };
+        if !written {
+            // There is no other place left to report a failure to.
+            let _ = writeln!(io::stderr(), "{line}");
+        }
+    }
+}
+
 /// Writes to the log file, or to the console without one.
 pub struct Logger {
-    file: Option<Mutex<LogFile>>,
+    sink: Mutex<Sink>,
 }
 
 impl Logger {
     /// Falls back to the console when the folder is unknown or cannot be written.
     pub fn new(local_app_data: Option<&Path>) -> Self {
+        let logger = Self::buffering();
+        logger.open(local_app_data);
+        logger
+    }
+
+    /// Keeps the messages until [`Logger::open`].
+    pub const fn buffering() -> Self {
+        Self {
+            sink: Mutex::new(Sink::Early(Vec::new())),
+        }
+    }
+
+    /// Opens the log and writes what was kept. Only the first call counts.
+    pub fn open(&self, local_app_data: Option<&Path>) {
+        let mut sink = self.sink();
+        let Sink::Early(early) = &mut *sink else {
+            return;
+        };
+        let early = std::mem::take(early);
         let file = local_app_data
             .filter(|folder| !folder.as_os_str().is_empty())
             .and_then(|folder| match LogFile::open(folder, LOG_BYTES) {
-                Ok(file) => Some(Mutex::new(file)),
+                Ok(file) => Some(file),
                 Err(error) => {
                     eprintln!("Cannot write the log under {}: {error}", folder.display());
                     None
                 }
             });
-        Self { file }
+        *sink = file.map_or(Sink::Console, Sink::File);
+        for line in early {
+            sink.write(line);
+        }
     }
 
     pub fn writes_to_file(&self) -> bool {
-        self.file.is_some()
+        matches!(*self.sink(), Sink::File(_))
+    }
+
+    fn sink(&self) -> MutexGuard<'_, Sink> {
+        // A panic while logging leaves the file usable.
+        self.sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -210,18 +399,36 @@ impl log::Log for Logger {
             record.target(),
             record.args()
         );
-        let written = self.file.as_ref().is_some_and(|file| {
-            // A panic while logging leaves the file usable.
-            let mut file = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            file.write_line(&line).is_ok()
-        });
-        if !written {
-            // There is no other place left to report a failure to.
-            let _ = writeln!(io::stderr(), "{line}");
-        }
+        self.sink().write(line);
     }
 
     fn flush(&self) {}
+}
+
+static LOGGER: Logger = Logger::buffering();
+
+/// Takes the program's messages from now on, keeping them until the log opens.
+pub fn buffer_logging() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| match log::set_logger(&LOGGER) {
+        Ok(()) => log::set_max_level(log::LevelFilter::Info),
+        Err(error) => eprintln!("Cannot start logging: {error}"),
+    });
+}
+
+/// The first line of each run of the tray: what runs, in which language and on which Windows.
+pub fn startup_line(version: &str, languages: &[String], windows_build: Option<u32>) -> String {
+    let preferred: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let windows = if preferred.is_empty() {
+        "unknown".to_owned()
+    } else {
+        preferred.join(", ")
+    };
+    let build = windows_build.map_or_else(|| "unknown".to_owned(), |build| build.to_string());
+    format!(
+        "Dongleless {version}, language {} (Windows: {windows}), Windows build {build}",
+        texts::choose(&preferred)
+    )
 }
 
 /// `YYYY-MM-DD HH:MM:SSZ` for seconds since 1970.
@@ -263,6 +470,14 @@ pub fn run(texts: &Texts, welcome: bool) -> i32 {
         }
     }
     start_logging();
+    log::info!(
+        "{}",
+        startup_line(
+            env!("CARGO_PKG_VERSION"),
+            &crate::win32::shell::preferred_ui_languages(),
+            crate::win32::shell::windows_build(),
+        )
+    );
     match run_tray(texts, welcome) {
         Ok(()) => 0,
         Err(error) => {
@@ -284,13 +499,9 @@ fn data_folder() -> Option<PathBuf> {
 /// Sends the log to `%LOCALAPPDATA%\Dongleless\dongleless.log`.
 #[cfg(windows)]
 pub(crate) fn start_logging() {
+    buffer_logging();
     let folder = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
-    let logger = LOGGER.get_or_init(|| Logger::new(folder.as_deref()));
-    match log::set_logger(logger) {
-        Ok(()) => log::set_max_level(log::LevelFilter::Info),
-        Err(error) => eprintln!("Cannot start logging: {error}"),
-    }
+    LOGGER.open(folder.as_deref());
 }
 
 #[cfg(windows)]
@@ -342,13 +553,13 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
     let update_stop = check_for_updates(poster, notice_sender.clone());
     let watcher = std::thread::Builder::new().spawn(move || {
         let processes = WindowsConnectProcesses::from_environment(system_processes());
-        let mut connect = ConnectController::new(processes, CdpDebugger);
+        let mut connect = Diagnosed::new(processes, CdpDebugger);
         let publish = |state| {
             if notice_sender.send(Notice::State(state)).is_ok() {
                 poster.refresh();
             }
         };
-        watch(&mut connect, &quit, POLL_INTERVAL, publish, || {
+        watch(&mut connect, &quit, poll_interval, publish, || {
             poster.stop()
         });
     })?;

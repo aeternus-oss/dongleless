@@ -6,14 +6,12 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 9] = [
-    "fluent-bundle",
+const PROGRAM_CRATES: [&str; 7] = [
     "log",
     "minisign-verify",
     "semver",
     "serde_json",
     "tungstenite",
-    "unic-langid",
     "ureq",
     "windows-sys",
 ];
@@ -218,4 +216,96 @@ fn no_python_file_or_project_remains() {
 fn fluent_langneg_is_no_direct_dependency() {
     let dependencies = program_dependencies(&read("Cargo.toml"));
     assert!(!dependencies.iter().any(|name| name == "fluent-langneg"));
+}
+
+#[test]
+fn the_windows_release_target_links_the_c_runtime_statically() {
+    let config = read(".cargo/config.toml");
+    let (_, section) = config
+        .split_once("[target.x86_64-pc-windows-msvc]")
+        .expect("the release target has its own settings");
+    let section = section.split("\n[").next().unwrap();
+    assert!(section.contains("rustflags = [\"-C\", \"target-feature=+crt-static\"]"));
+}
+
+#[test]
+fn the_program_embeds_its_icon_manifest_and_version() {
+    let resources = read("assets/dongleless.rc");
+    for wanted in [
+        "1 ICON \"dongleless.ico\"",
+        "1 24 \"dongleless.manifest\"",
+        "VERSIONINFO",
+        "VALUE \"ProductName\", \"Dongleless\"",
+        "VALUE \"FileDescription\", \"Dongleless\"",
+        "VALUE \"FileVersion\", VERSION_TEXT",
+        "VALUE \"ProductVersion\", VERSION_TEXT",
+    ] {
+        assert!(resources.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn the_manifest_declares_what_the_program_needs_from_windows() {
+    let manifest = collapse_whitespace(&read("assets/dongleless.manifest"));
+    for wanted in [
+        ">PerMonitorV2<",
+        "level=\"asInvoker\"",
+        "name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"",
+        "<supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/>",
+        ">UTF-8<",
+        ">true</longPathAware>",
+    ] {
+        assert!(manifest.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn the_icon_holds_every_size_from_16_to_256_pixels() {
+    let icon = std::fs::read(support::root().join("assets/dongleless.ico")).expect("the icon");
+    let count = usize::from(u16::from_le_bytes([icon[4], icon[5]]));
+    let sizes: Vec<u32> = (0..count)
+        .map(|index| match icon[6 + index * 16] {
+            0 => 256,
+            side => u32::from(side),
+        })
+        .collect();
+    assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
+}
+
+#[test]
+fn readmes_state_their_version_link_the_privacy_policy_and_need_no_hash_check_to_install() {
+    for (name, install, version) in [
+        ("README.md", "## Install\n", "describe version 0.6.0."),
+        (
+            "README.es.md",
+            "## Instalación\n",
+            "describen la versión 0.6.0.",
+        ),
+    ] {
+        let text = read(name);
+        assert!(text.contains(version), "{name}: {version}");
+        assert!(text.contains("](PRIVACY_POLICY.md)"), "{name}");
+        let (_, steps) = text
+            .split_once(install)
+            .unwrap_or_else(|| panic!("{name} has no install section"));
+        let steps = steps.split("\n#").next().unwrap();
+        assert!(!steps.contains("SHA256SUMS"), "{name}: {steps}");
+        for link in steps.split("](#").skip(1) {
+            let anchor = link.split(')').next().unwrap();
+            assert!(
+                text.lines().any(|line| heading_anchor(line) == anchor),
+                "{name}: #{anchor}"
+            );
+        }
+    }
+}
+
+fn heading_anchor(line: &str) -> String {
+    line.trim_start_matches('#')
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
 }

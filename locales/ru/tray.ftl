@@ -8,3 +8,6 @@ update_available = Доступно обновление: установить �
 update_restart = Идёт обновление. Dongleless перезапустится сам.
 welcome_title = Добро пожаловать в Dongleless
 welcome = Dongleless работает рядом с часами. Теперь откройте Lovense Connect.
+welcome-overflow-hint = В Windows 11 значок может быть скрыт под ^ рядом с часами. Его можно перетащить на панель задач.
+already-running-title = Dongleless уже запущен
+already-running-body = Значок находится рядом с часами или под ^.

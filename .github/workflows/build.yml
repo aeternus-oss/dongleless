@@ -3,10 +3,17 @@ name: Build and release
 on:
   pull_request:
   push:
+    branches: [main]
     tags:
       - "v*"
 
 permissions: {}
+
+# A new push to a pull request cancels its older run. Every other run has its own group:
+# GitHub drops the older pending run of a shared group even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   zizmor:
@@ -25,6 +32,35 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  linux:
+    name: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A release tag builds without the cache, so a poisoned cache never reaches a release.
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint with clippy
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
   build:
     name: build
     runs-on: windows-2025
@@ -38,21 +74,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # rust-toolchain.toml pins the version, its components and the Windows target.
       - name: Set up the Rust toolchain
-        shell: pwsh
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-msvc --no-self-update
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup default stable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: rustup toolchain install
 
-      - name: Install cargo-audit and cargo-about
-        shell: pwsh
-        run: |
-          cargo install --locked cargo-audit@0.23.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo install --locked cargo-about@0.9.3 --features cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A release tag builds without the cache, so a poisoned cache never reaches a release.
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      # Prebuilt binaries, checked against the checksums install-action pins.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3,cargo-about@0.9.3
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -63,8 +98,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
-      - name: Audit the dependencies
-        run: cargo audit
+      # RustSec advisories, the licenses of about.toml and crates.io as the only source (deny.toml).
+      - name: Check advisories, licenses and sources
+        run: cargo deny --locked check advisories licenses sources
 
       - name: Choose version
         id: version
@@ -92,6 +128,16 @@ jobs:
 
       - name: Fail a program above 6 MiB
         run: cargo run --locked -p xtask -- size-gate target/x86_64-pc-windows-msvc/release/Dongleless.exe
+
+      - name: Write the largest crates to the job summary
+        shell: pwsh
+        run: |
+          cargo install --locked cargo-bloat@0.12.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $crates = cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20 --target-dir target/bloat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = @('## Largest crates', '', '```') + $crates + @('```', '')
+          $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Check the license texts
         shell: pwsh
@@ -188,6 +234,129 @@ jobs:
           if ($null -ne (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).Dongleless) { throw 'The uninstaller left the sign-in entry' }
           if (-not (Test-Path $marker)) { throw "The uninstaller removed the data folder $data" }
 
+      # Installs the latest release silently and lets it start its tray, then runs the new setup
+      # with the arguments the tray's updater uses (src/update.rs SETUP_ARGUMENTS). Exactly one
+      # tray must run afterwards, from the same folder, print the new version and keep the same
+      # sign-in entry. Uninstalling while that tray runs must leave no file in the folder.
+      - name: Upgrade the previous release to the new setup
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $downloads = Join-Path $env:RUNNER_TEMP 'previous-release'
+          New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+          gh release download --repo aeternus-oss/dongleless --pattern 'Dongleless-Setup-*.exe' --pattern SHA256SUMS --dir $downloads
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previous = Get-ChildItem -Path $downloads -Filter 'Dongleless-Setup-*.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $previous) { throw 'The latest release has no setup' }
+          $name = Split-Path -Leaf $previous
+          $listed = Get-Content (Join-Path $downloads 'SHA256SUMS') | Where-Object { $_.EndsWith(" $name") -or $_.EndsWith("*$name") } | Select-Object -First 1
+          if (-not $listed) { throw "SHA256SUMS does not list $name" }
+          $actual = (Get-FileHash -Path $previous -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $listed.Split(' ')[0]) { throw "$previous does not match SHA256SUMS" }
+          Write-Output "Previous release: $name"
+          $previousLog = Join-Path $env:RUNNER_TEMP 'previous-setup.log'
+          $setup = Start-Process $previous -ArgumentList ($quiet + @('/SP-', "/LOG=`"$previousLog`"")) -PassThru
+          $null = $setup.Handle
+          if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The previous setup did not exit' }
+          if ($setup.ExitCode -ne 0) { Get-Content $previousLog -Tail 40; throw "The previous setup exited with $($setup.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Dongleless'
+          $installed = Join-Path $folder 'Dongleless.exe'
+          $tray = $null
+          foreach ($attempt in 1..30) {
+            $tray = Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | Select-Object -First 1
+            if ($tray) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $tray) { throw 'The previous release did not start its tray' }
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entryBefore = Get-ItemPropertyValue -Path $runKey -Name Dongleless
+          $updaterArguments = @('/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $updateLog = Join-Path $env:RUNNER_TEMP 'update.log'
+          $update = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList ($updaterArguments + @("/LOG=`"$updateLog`"")) -PassThru
+          $null = $update.Handle
+          if (-not $update.WaitForExit(300000)) { $update.Kill(); throw 'The new setup did not exit' }
+          if ($update.ExitCode -ne 0) { Get-Content $updateLog -Tail 40; throw "The new setup exited with $($update.ExitCode)" }
+          if (-not $tray.WaitForExit(30000)) { throw 'The tray of the previous release still runs' }
+          $trays = @()
+          foreach ($attempt in 1..30) {
+            $trays = @(Get-Process -Name Dongleless -ErrorAction SilentlyContinue)
+            if ($trays.Count -ge 1) { break }
+            Start-Sleep -Seconds 1
+          }
+          # A second tray would start within these seconds.
+          Start-Sleep -Seconds 5
+          $trays = @(Get-Process -Name Dongleless -ErrorAction SilentlyContinue)
+          if ($trays.Count -ne 1) { throw "$($trays.Count) Dongleless processes run after the upgrade, expected 1" }
+          if ($trays[0].Path -ne $installed) { throw "The tray runs $($trays[0].Path), expected $installed" }
+          $output = Join-Path $env:RUNNER_TEMP 'upgraded-version.txt'
+          $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
+          $null = $program.Handle
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 0) { throw "Dongleless.exe exited with $($program.ExitCode)" }
+          $printed = (Get-Content -Raw $output).Trim()
+          Write-Output "Upgraded to $printed"
+          if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+          $entryAfter = Get-ItemPropertyValue -Path $runKey -Name Dongleless
+          if ($entryAfter -ne $entryBefore) { throw "The sign-in entry changed from $entryBefore to $entryAfter" }
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1'
+          $uninstaller = (Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString).Trim('"')
+          $uninstallLog = Join-Path $env:RUNNER_TEMP 'upgraded-uninstall.log'
+          $uninstall = Start-Process $uninstaller -ArgumentList ($quiet + @("/LOG=`"$uninstallLog`"")) -PassThru
+          $null = $uninstall.Handle
+          if (-not $uninstall.WaitForExit(300000)) { $uninstall.Kill(); throw 'The uninstaller did not exit' }
+          if ($uninstall.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 40; throw "The uninstaller exited with $($uninstall.ExitCode)" }
+          foreach ($attempt in 1..60) {
+            $emptied = -not (Get-ChildItem -Path $folder -Recurse -Force -ErrorAction SilentlyContinue)
+            if (-not (Test-Path $uninstallKey) -and $emptied) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
+          if (Get-Process -Name Dongleless -ErrorAction SilentlyContinue) { throw 'The uninstaller left Dongleless running' }
+          $left = Get-ChildItem -Path $folder -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($left) { throw "The uninstaller left $left in $folder" }
+
+      # Installs into a folder whose name is not ASCII, runs --version from there and uninstalls.
+      - name: Install into a folder with non-ASCII characters
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Dönglelèss Ñandú 测试'
+          $installed = Join-Path $folder 'Dongleless.exe'
+          $setupLog = Join-Path $env:RUNNER_TEMP 'non-ascii-setup.log'
+          $setup = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList ($quiet + @('/SP-', "/DIR=`"$folder`"", "/LOG=`"$setupLog`"")) -PassThru
+          $null = $setup.Handle
+          if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The setup did not exit' }
+          if ($setup.ExitCode -ne 0) { Get-Content $setupLog -Tail 40; throw "The setup exited with $($setup.ExitCode)" }
+          if (-not (Test-Path -LiteralPath $installed)) { throw "$installed is missing" }
+          $output = Join-Path $env:RUNNER_TEMP 'non-ascii-version.txt'
+          $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
+          $null = $program.Handle
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 0) { throw "Dongleless.exe exited with $($program.ExitCode)" }
+          $printed = (Get-Content -Raw $output).Trim()
+          Write-Output "$installed printed $printed"
+          if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1'
+          $uninstaller = (Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString).Trim('"')
+          $uninstallLog = Join-Path $env:RUNNER_TEMP 'non-ascii-uninstall.log'
+          $uninstall = Start-Process $uninstaller -ArgumentList ($quiet + @("/LOG=`"$uninstallLog`"")) -PassThru
+          $null = $uninstall.Handle
+          if (-not $uninstall.WaitForExit(300000)) { $uninstall.Kill(); throw 'The uninstaller did not exit' }
+          if ($uninstall.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 40; throw "The uninstaller exited with $($uninstall.ExitCode)" }
+          foreach ($attempt in 1..60) {
+            if (-not (Test-Path $uninstallKey)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
+          if (Test-Path -LiteralPath $installed) { throw "The uninstaller left $installed" }
+
       # A release setup is always signed: a tag without the signing secret fails here. The
       # trusted comment binds the version, and the key must be the one the program embeds.
       - name: Sign the setup with minisign
@@ -210,6 +379,7 @@ jobs:
           output-file: dist/dongleless-${{ steps.version.outputs.value }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
+          syft-version: v1.57.2
 
       - name: Write the sizes to the job summary
         shell: pwsh

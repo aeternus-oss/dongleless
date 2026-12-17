@@ -129,7 +129,7 @@ fn license_texts_are_collected_with_cargo_about() {
 fn repository_carries_licence_notices_and_user_instructions() {
     assert!(read("LICENSE").contains("MIT License"));
     let notices = read("THIRD_PARTY_NOTICES.md");
-    assert!(notices.contains("Apache License") && notices.contains("tungstenite"));
+    assert!(notices.contains("MIT License") && notices.contains("tungstenite"));
     let readme = read("README.md");
     assert!(readme.contains("SmartScreen") && readme.to_lowercase().contains("not affiliated"));
 }
@@ -503,7 +503,12 @@ fn build_job_reads_only_and_runs_on_windows_2025() {
 #[test]
 fn the_build_job_publishes_nothing() {
     let build = job(&workflow(), "build");
-    for publishing in ["gh release", "attest-build-provenance"] {
+    for publishing in [
+        "gh release create",
+        "gh release upload",
+        "gh release edit",
+        "attest-build-provenance",
+    ] {
         assert!(!build.contains(publishing), "{publishing}");
     }
 }
@@ -611,4 +616,246 @@ fn support_helpers_read_jobs_and_run_blocks() {
             " |\n          echo two\n        shell: bash".to_string()
         ]
     );
+}
+
+#[test]
+fn ci_runs_on_pull_requests_pushes_to_main_and_release_tags() {
+    let flat = collapse_whitespace(&workflow());
+    assert!(
+        flat.contains("on: pull_request: push: branches: [main] tags: - \"v*\""),
+        "{flat}"
+    );
+}
+
+#[test]
+fn a_newer_pull_request_run_cancels_the_older_one() {
+    let workflow = workflow();
+    let flat = collapse_whitespace(&workflow);
+    assert!(
+        flat.contains(
+            "concurrency: group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }} cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+        ),
+        "{flat}"
+    );
+}
+
+#[test]
+fn the_rust_jobs_cache_the_build_and_use_the_pinned_toolchain() {
+    let workflow = workflow();
+    for name in ["build", "linux"] {
+        let job = job(&workflow, name);
+        assert!(job.contains("Swatinem/rust-cache@"), "{name}");
+        assert!(job.contains("run: rustup toolchain install"), "{name}");
+        assert!(
+            job.contains("lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}"),
+            "a release never restores the cache: {name}"
+        );
+        assert!(
+            job.contains("save-if: ${{ github.ref == 'refs/heads/main' }}"),
+            "{name}"
+        );
+    }
+    assert!(!workflow.contains("rustup toolchain install stable"));
+    assert!(!workflow.contains("rustup default"));
+}
+
+#[test]
+fn tools_are_prebuilt_installs_pinned_to_a_version() {
+    let workflow = workflow();
+    let build = job(&workflow, "build");
+    let install = steps(&build)
+        .into_iter()
+        .find(|step| step.contains("taiki-e/install-action@"))
+        .expect("a prebuilt tool install");
+    assert!(
+        install.contains("tool: cargo-deny@0.22.3,cargo-about@0.9.3"),
+        "{install}"
+    );
+    assert!(!workflow.contains("cargo install --locked cargo-audit"));
+    assert!(!workflow.contains("cargo install --locked cargo-about"));
+    assert!(!workflow.contains("cargo audit"));
+}
+
+#[test]
+fn cargo_deny_checks_advisories_licenses_and_sources_before_the_build() {
+    let build = job(&workflow(), "build");
+    let deny = build
+        .find("run: cargo deny --locked check advisories licenses sources")
+        .expect("cargo deny runs in the build job");
+    let built = build.find("cargo build --release").unwrap();
+    assert!(deny < built);
+}
+
+/// The quoted strings of the `name = [ ... ]` array in a TOML text.
+fn toml_strings(text: &str, name: &str) -> Vec<String> {
+    let (_, rest) = text
+        .split_once(&format!("{name} = ["))
+        .unwrap_or_else(|| panic!("no {name} array"));
+    let (array, _) = rest.split_once(']').expect("the array is closed");
+    let mut values: Vec<String> = array
+        .split(',')
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .collect();
+    values.sort();
+    values
+}
+
+#[test]
+fn deny_accepts_the_licenses_of_about_toml_and_crates_io_only() {
+    let deny = read("deny.toml");
+    assert_eq!(
+        toml_strings(&deny, "allow"),
+        toml_strings(&read("about.toml"), "accepted")
+    );
+    assert!(deny.contains("unused-allowed-license = \"allow\""));
+    assert!(deny.contains("targets = [\"x86_64-pc-windows-msvc\"]"));
+    for wanted in [
+        "unknown-registry = \"deny\"",
+        "unknown-git = \"deny\"",
+        "allow-registry = [\"https://github.com/rust-lang/crates.io-index\"]",
+        "allow-git = []",
+        "yanked = \"deny\"",
+    ] {
+        assert!(deny.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn a_linux_job_tests_lints_and_checks_the_format() {
+    let workflow = workflow();
+    let linux = job(&workflow, "linux");
+    assert!(linux.contains("    runs-on: ubuntu-latest\n"), "{linux}");
+    assert!(linux.contains("    timeout-minutes: "), "{linux}");
+    assert!(
+        collapse_whitespace(&linux).contains("permissions: contents: read steps:"),
+        "{linux}"
+    );
+    for wanted in [
+        "run: cargo fmt --all --check",
+        "run: cargo clippy --workspace --locked -- -D warnings",
+        "run: cargo test --workspace --locked",
+    ] {
+        assert!(linux.contains(wanted), "{wanted}: {linux}");
+    }
+}
+
+#[test]
+fn the_job_summary_lists_the_largest_crates_with_cargo_bloat() {
+    let build = job(&workflow(), "build");
+    let bloat = step(&build, "Write the largest crates to the job summary");
+    let flat = collapse_whitespace(&bloat);
+    for wanted in [
+        "cargo install --locked cargo-bloat@0.12.1",
+        "cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20 --target-dir target/bloat",
+        "## Largest crates",
+        "$env:GITHUB_STEP_SUMMARY",
+    ] {
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+    }
+}
+
+#[test]
+fn the_sbom_is_made_with_a_pinned_syft() {
+    let build = job(&workflow(), "build");
+    let sbom = steps(&build)
+        .into_iter()
+        .find(|step| step.contains("anchore/sbom-action@"))
+        .expect("an SBOM step");
+    assert!(sbom.contains("syft-version: v1.57.2"), "{sbom}");
+}
+
+#[test]
+fn the_secret_scan_runs_once_per_pull_request_and_on_main() {
+    let flat = collapse_whitespace(&read(".github/workflows/secrets.yml"));
+    assert!(
+        flat.contains("on: push: branches: [main] pull_request:"),
+        "{flat}"
+    );
+}
+
+/// The text of the step that upgrades the previous release.
+fn upgrade_block() -> String {
+    collapse_whitespace(&run_block_with(&workflow(), "gh release download"))
+}
+
+#[test]
+fn ci_upgrades_the_previous_release_with_the_updaters_arguments() {
+    let block = upgrade_block();
+    let order = [
+        "gh release download --repo aeternus-oss/dongleless --pattern 'Dongleless-Setup-*.exe' --pattern SHA256SUMS",
+        "throw \"$previous does not match SHA256SUMS\"",
+        "Start-Process $previous -ArgumentList ($quiet",
+        "throw 'The previous release did not start its tray'",
+        "$entryBefore = Get-ItemPropertyValue -Path $runKey -Name Dongleless",
+        "$updaterArguments = @('/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART')",
+        "Start-Process \"dist/Dongleless-Setup-$env:APP_VERSION.exe\" -ArgumentList ($updaterArguments",
+        "if ($trays.Count -ne 1) { throw",
+        "Start-Process $installed -ArgumentList '--version'",
+        "if ($printed -ne $env:APP_VERSION)",
+        "if ($entryAfter -ne $entryBefore) { throw",
+        "Start-Process $uninstaller -ArgumentList ($quiet",
+        "throw \"The uninstaller left $left in $folder\"",
+    ];
+    let mut from = 0;
+    for step in order {
+        let found = block[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("{step} is missing or out of order in {block}"));
+        from += found + step.len();
+    }
+    assert!(!block.contains("Stop-Process"), "{block}");
+    assert!(
+        read("src/update.rs").contains(
+            "pub const SETUP_ARGUMENTS: [&str; 4] = [\"/SILENT\", \"/SP-\", \"/SUPPRESSMSGBOXES\", \"/NORESTART\"];"
+        ),
+        "the step uses the updater's arguments"
+    );
+}
+
+#[test]
+fn the_upgrade_step_reads_releases_with_the_job_token_only() {
+    let build = job(&workflow(), "build");
+    let upgrade = step(&build, "Upgrade the previous release to the new setup");
+    assert!(
+        upgrade.contains("GH_TOKEN: ${{ github.token }}"),
+        "{upgrade}"
+    );
+    assert!(!upgrade.contains("secrets."), "{upgrade}");
+}
+
+#[test]
+fn ci_installs_into_a_non_ascii_folder_runs_the_version_and_uninstalls() {
+    let block = collapse_whitespace(&run_block_with(&workflow(), "/DIR="));
+    let order = [
+        "$folder = Join-Path $env:LOCALAPPDATA 'Programs\\Dönglelèss Ñandú 测试'",
+        "Start-Process \"dist/Dongleless-Setup-$env:APP_VERSION.exe\" -ArgumentList ($quiet + @('/SP-', \"/DIR=`\"$folder`\"\"",
+        "Start-Process $installed -ArgumentList '--version'",
+        "if ($printed -ne $env:APP_VERSION)",
+        "Start-Process $uninstaller -ArgumentList ($quiet",
+        "if (Test-Path -LiteralPath $installed) { throw",
+    ];
+    let mut from = 0;
+    for step in order {
+        let found = block[from..]
+            .find(step)
+            .unwrap_or_else(|| panic!("{step} is missing or out of order in {block}"));
+        from += found + step.len();
+    }
+}
+
+#[test]
+fn the_installs_run_after_the_fresh_install_test_and_before_signing() {
+    let build = job(&workflow(), "build");
+    let fresh = build
+        .find("- name: Install, run and uninstall the setup")
+        .unwrap();
+    let upgrade = build
+        .find("- name: Upgrade the previous release to the new setup")
+        .unwrap();
+    let non_ascii = build
+        .find("- name: Install into a folder with non-ASCII characters")
+        .unwrap();
+    let signed = build.find("sign-setup").unwrap();
+    assert!(fresh < upgrade && upgrade < non_ascii && non_ascii < signed);
 }

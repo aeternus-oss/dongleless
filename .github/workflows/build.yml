@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   zizmor:
-    name: Lint workflows with zizmor
+    name: zizmor
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -26,7 +26,7 @@ jobs:
           advanced-security: false
 
   installer:
-    name: Build the installer
+    name: build
     runs-on: windows-2025
     timeout-minutes: 60
     permissions:

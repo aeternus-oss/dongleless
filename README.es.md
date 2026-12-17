@@ -110,6 +110,16 @@ Esto detiene Dongleless y quita el programa y su entrada de inicio de sesión. L
 
 **Puede dejar de funcionar tras una actualización de Lovense Connect.** Dongleless depende de cómo funciona Connect por dentro hoy. Busca las piezas que necesita en lugar de fiarse de un número de versión, y si faltan el icono dice que algo salió mal, pero una actualización puede romperlo igualmente.
 
+## Code signing policy
+
+Roles: el mantenedor de este repositorio es el autor, el revisor y el aprobador de cada cambio. Cada cambio llega a `main` mediante una pull request que pasa las comprobaciones `zizmor`, `build` y `secrets`, y nadie puede hacer force-push a `main` ni borrarla. Las releases las compila solo `.github/workflows/build.yml` a partir de una etiqueta `v*`, nunca en un ordenador personal.
+
+Las releases de Dongleless no llevan ninguna firma de código hoy. Comprueba cada descarga como se describe en [Comprobar la descarga](#comprobar-la-descarga).
+
+Privacidad: Dongleless no recopila ningún dato; solo se comunica con Lovense Connect en 127.0.0.1. No tiene telemetría ni abre ninguna otra conexión.
+
+Para informar de una vulnerabilidad, consulta [SECURITY.md](SECURITY.md).
+
 ## Licencia
 
 Dongleless se publica bajo la [Licencia MIT](LICENSE). Consulta [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) para los componentes incluidos, con enlaces a su código fuente.

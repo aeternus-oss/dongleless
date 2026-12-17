@@ -8,3 +8,6 @@ update_available = アップデートがあります: インストールして�
 update_restart = アップデート中です。Dongleless は自動で再起動します。
 welcome_title = Dongleless へようこそ
 welcome = Dongleless は時計の横で動作しています。Lovense Connect を開いてください。
+welcome-overflow-hint = Windows 11 では、アイコンが時計の横の ^ に隠れていることがあります。タスク バーにドラッグできます。
+already-running-title = Dongleless はすでに実行中です
+already-running-body = アイコンは時計の横か ^ の中にあります。

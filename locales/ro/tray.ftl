@@ -8,3 +8,6 @@ update_available = Actualizare disponibilă: instalează și repornește
 update_restart = Se actualizează. Dongleless repornește singur.
 welcome_title = Bun venit în Dongleless
 welcome = Dongleless rulează lângă ceas. Acum deschide Lovense Connect.
+welcome-overflow-hint = În Windows 11, pictograma poate fi ascunsă sub ^ lângă ceas. O poți trage pe bara de activități.
+already-running-title = Dongleless rulează deja
+already-running-body = Găsești pictograma lângă ceas sau sub ^.

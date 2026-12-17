@@ -267,7 +267,7 @@ fn steps(job: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_winget_job_runs_after_the_release_on_tags_with_no_permissions() {
+fn the_winget_job_runs_after_the_release_on_tags_with_read_access_only() {
     let workflow = workflow();
     let winget = job(&workflow, "winget");
     let (header, _) = winget
@@ -279,12 +279,22 @@ fn the_winget_job_runs_after_the_release_on_tags_with_no_permissions() {
         "{header}"
     );
     assert!(header.contains("    runs-on: ubuntu-latest\n"), "{header}");
-    assert!(header.contains("    permissions: {}\n"), "{header}");
+    assert!(
+        header.contains("    permissions:\n      contents: read\n    env:\n"),
+        "{header}"
+    );
     assert!(
         header.contains("    env:\n      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}\n"),
         "{header}"
     );
-    assert!(!winget.contains("actions/checkout@"), "{winget}");
+    let checkout = steps(&winget)
+        .into_iter()
+        .find(|step| step.contains("actions/checkout@"))
+        .expect("the job checks out the templates");
+    assert!(
+        checkout.contains("persist-credentials: false"),
+        "{checkout}"
+    );
 }
 
 #[test]
@@ -351,17 +361,17 @@ fn komac_is_fetched_at_a_pinned_version_and_checked_against_a_pinned_sha256() {
         assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
     }
     let fetched = winget.find("sha256sum -c -").unwrap();
-    let run = winget.find("komac update").unwrap();
+    let run = winget.find("komac submit").unwrap();
     assert!(fetched < run);
 }
 
 #[test]
-fn komac_updates_the_package_with_the_release_asset_and_submits() {
+fn komac_submits_the_manifests_made_from_the_templates() {
     let winget = job(&workflow(), "winget");
     let submit = steps(&winget)
         .into_iter()
-        .find(|step| step.contains("komac update"))
-        .expect("a step runs komac update");
+        .find(|step| step.contains("komac submit"))
+        .expect("a step runs komac submit");
     assert!(
         submit.contains("GITHUB_TOKEN: ${{ env.WINGET_TOKEN }}"),
         "{submit}"
@@ -372,14 +382,16 @@ fn komac_updates_the_package_with_the_release_asset_and_submits() {
     );
     let flat = collapse_whitespace(&submit);
     for wanted in [
-        "komac update Aeternus.Dongleless",
-        "--version \"$VERSION\"",
-        "--urls \"https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION/Dongleless-Setup-$VERSION.exe\"",
-        "--submit",
+        "release=\"https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION\"",
+        "\"$release/SHA256SUMS\"",
+        "bash .github/winget-manifest.sh \"$VERSION\" \"$RUNNER_TEMP/SHA256SUMS\" \"$RUNNER_TEMP/manifests\"",
+        "komac submit \"$RUNNER_TEMP/manifests\" --yes",
+        "set -o pipefail",
+        "grep -q \"No valid packages\"",
     ] {
         assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
     }
-    assert!(!flat.contains("--token"), "{flat}");
+    assert!(!winget.contains("komac update"), "{winget}");
 }
 
 #[test]

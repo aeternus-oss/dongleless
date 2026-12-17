@@ -24,6 +24,11 @@ const FUSE_NAMES: [&str; 8] = [
     "GrantFileProtocolExtraPrivileges",
 ];
 const VERSION_SIGNATURE: [u8; 4] = 0xFEEF_04BD_u32.to_le_bytes();
+/// Bytes after the version signature through the file version's least significant word.
+const VERSION_TAIL: usize = 12;
+/// The fuse version and wire length bytes, then the longest wire a length byte allows.
+const FUSE_TAIL: usize = 2 + u8::MAX as usize;
+const READ_CHUNK: usize = 64 * 1024;
 const ASAR_HEADER_LIMIT: u32 = 64 * 1024 * 1024;
 const SERIAL_HINT: &str = "serial";
 const ELECTRON_LICENSE: &str = "LICENSE.electron.txt";
@@ -161,8 +166,20 @@ impl ConnectProcesses for NoProcesses {
 }
 
 fn file_part(folder: &Path) -> Map<String, Value> {
-    let (version, electron) = match fs::read(folder.join(CONNECT_IMAGE_NAME)) {
-        Ok(executable) => (file_version(&executable), electron(&executable, folder)),
+    let scanned = fs::File::open(folder.join(CONNECT_IMAGE_NAME)).and_then(|file| {
+        scan(
+            file,
+            [
+                (&VERSION_SIGNATURE[..], VERSION_TAIL),
+                (FUSE_SENTINEL, FUSE_TAIL),
+            ],
+        )
+    });
+    let (version, electron) = match scanned {
+        Ok([version_block, fuse_block]) => (
+            version_block.as_deref().and_then(file_version),
+            electron(fuse_block.as_deref(), folder),
+        ),
         Err(error) => (None, json!(format!("unreadable: {error}"))),
     };
     Map::from_iter([
@@ -172,17 +189,75 @@ fn file_part(folder: &Path) -> Map<String, Value> {
     ])
 }
 
+/// For each `(needle, tail)`, the bytes from the needle's first occurrence through `tail`
+/// more bytes (fewer at the end of the input), reading `reader` a chunk at a time.
+fn scan<const N: usize>(
+    mut reader: impl Read,
+    needles: [(&[u8], usize); N],
+) -> io::Result<[Option<Vec<u8>>; N]> {
+    let mut found: [Option<Vec<u8>>; N] = std::array::from_fn(|_| None);
+    let mut search_from = [0usize; N];
+    let mut window = Vec::new();
+    let mut chunk = vec![0u8; READ_CHUNK];
+    loop {
+        let read = read_some(&mut reader, &mut chunk)?;
+        let at_end = read == 0;
+        window.extend_from_slice(&chunk[..read]);
+        for (index, &(needle, tail)) in needles.iter().enumerate() {
+            if found[index].is_some() {
+                continue;
+            }
+            let from = search_from[index];
+            match find(&window[from..], needle) {
+                Some(position) => {
+                    let start = from + position;
+                    let end = start + needle.len() + tail;
+                    if end <= window.len() || at_end {
+                        found[index] = Some(window[start..end.min(window.len())].to_vec());
+                    } else {
+                        search_from[index] = start;
+                    }
+                }
+                None => {
+                    let overlap = window.len().saturating_sub(needle.len() - 1);
+                    search_from[index] = overlap.max(from);
+                }
+            }
+        }
+        if at_end || found.iter().all(Option::is_some) {
+            return Ok(found);
+        }
+        let keep_from = (0..N)
+            .filter(|&index| found[index].is_none())
+            .map(|index| search_from[index])
+            .min()
+            .unwrap_or(window.len());
+        window.drain(..keep_from);
+        for from in &mut search_from {
+            *from = from.saturating_sub(keep_from);
+        }
+    }
+}
+
+fn read_some(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match reader.read(buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
 }
 
-/// The file version from the executable's VS_FIXEDFILEINFO block.
-fn file_version(executable: &[u8]) -> Option<String> {
-    let start = find(executable, &VERSION_SIGNATURE)?;
-    let most = read_u32(executable, start + 8)?;
-    let least = read_u32(executable, start + 12)?;
+/// The file version from a VS_FIXEDFILEINFO block that starts with its signature.
+fn file_version(block: &[u8]) -> Option<String> {
+    let most = read_u32(block, 8)?;
+    let least = read_u32(block, 12)?;
     Some(format!(
         "{}.{}.{}.{}",
         most >> 16,
@@ -198,8 +273,8 @@ fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 }
 
 /// The fuses, or what the folder says: Electron older than 12 carries none.
-fn electron(executable: &[u8], folder: &Path) -> Value {
-    fuses(executable).unwrap_or_else(|| {
+fn electron(fuse_block: Option<&[u8]>, folder: &Path) -> Value {
+    fuse_block.and_then(fuses).unwrap_or_else(|| {
         if folder.join(ELECTRON_LICENSE).is_file() {
             json!("Electron without fuses")
         } else {
@@ -208,12 +283,13 @@ fn electron(executable: &[u8], folder: &Path) -> Value {
     })
 }
 
-fn fuses(executable: &[u8]) -> Option<Value> {
-    let header = find(executable, FUSE_SENTINEL)? + FUSE_SENTINEL.len();
-    let &[version, length] = executable.get(header..header + 2)? else {
+/// The fuses from a block that starts with the fuse sentinel.
+fn fuses(block: &[u8]) -> Option<Value> {
+    let header = FUSE_SENTINEL.len();
+    let &[version, length] = block.get(header..header + 2)? else {
         return None;
     };
-    let rest = &executable[header + 2..];
+    let rest = &block[header + 2..];
     let wire: String = rest
         .iter()
         .take(usize::from(length))

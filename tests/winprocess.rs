@@ -306,3 +306,37 @@ fn unsafe_code_lives_only_in_the_win32_module() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_process_watch_reports_exit_only_once_the_process_is_gone() {
+    use dongleless::win32::ProcessWatch;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("cmd")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("cmd starts");
+    let watch = ProcessWatch::open(child.id()).expect("the child can be watched");
+
+    assert!(!watch.wait(Duration::ZERO));
+    assert!(!watch.wait(Duration::from_millis(50)));
+
+    child.kill().expect("the child is terminated");
+    assert!(watch.wait(Duration::from_secs(5)));
+    assert!(watch.wait(Duration::ZERO));
+    child.wait().expect("the child is reaped");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_process_watch_cannot_open_a_process_that_does_not_exist() {
+    assert!(dongleless::win32::ProcessWatch::open(0).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn efficiency_mode_can_be_turned_on_for_this_process() {
+    dongleless::win32::set_efficiency_mode().expect("EcoQoS is accepted");
+}

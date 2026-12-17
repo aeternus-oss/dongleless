@@ -36,7 +36,7 @@ No bootstrap: scripts declare dependencies inline (PEP 723) and `uv` resolves th
 
 ## Preflight
 
-`preflight.requiredCommands` is `gh`, `uv` and `uvx`. The tracker needs `gh`,
+`preflight.requiredCommands` is `gh`, `uv`, `uvx` and `cargo`. The tracker needs `gh`,
 and both test and lint commands need `uv`/`uvx`, so a missing one stops the
 run before any worker is dispatched.
 
@@ -45,7 +45,11 @@ run before any worker is dispatched.
 Commands a worker runs before considering its own change done: see
 `commands.selfCheck` in `emet.config.json`.
 
-Tests use a fake serial port; nothing needs Windows or Bluetooth.
+Tests use fakes; nothing needs Windows or Bluetooth. During the Rust rewrite
+(spec 35) the suites are guarded `sh -c` commands: pytest and ruff run while
+`dongleless/` exists, and `cargo test`, `clippy` and `fmt --check` run once
+`Cargo.toml` exists, so every wave verifies both halves. The last ticket of the
+spec drops the Python half and `uv`/`uvx` from the preflight.
 
 ## Gates and budgets
 
@@ -74,7 +78,9 @@ shipped stays written down in the repo.
   `dongleless/connect.py` and `.github/rulesets/` to the high tier. These
   install drivers, drive ports and the Bluetooth connection, or guard the
   trunk, and the fake serial port in the tests cannot show every failure there.
-  `.github/rulesets/` does not exist yet; the entry covers it once added.
+  `.github/rulesets/` does not exist yet; the entry covers it once added. The
+  Rust equivalents (`src/connect.rs`, `src/cdp.rs`, `src/win32.rs`) and
+  `.github/workflows/` are listed for the same reasons.
 - `validate.coupledSurfaces` pairs `dongleless/texts.py` with `README.md`:
   the README quotes what the program says, so `emet validate` rejects a plan
   that puts the README in a later wave than the texts change. The same wave,

@@ -5,10 +5,10 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::cdp::{CdpDebugger, Debugger};
-use crate::connect::{ConnectProcesses, CONNECT_IMAGE_NAME};
+use crate::connect::{CONNECT_IMAGE_NAME, ConnectProcesses};
 
 const REPORT_NAME: &str = "connect-inspection.json";
 const FUSE_SENTINEL: &[u8] = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";

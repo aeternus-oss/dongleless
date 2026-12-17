@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use dongleless::app::{close_unlocked_connect, quit_running, RunningTray, QUIT_TIMEOUT};
+use dongleless::app::{QUIT_TIMEOUT, RunningTray, close_unlocked_connect, quit_running};
 use dongleless::connect::{ConnectProcess, ConnectProcesses};
 
 /// Connect's processes as `--quit` finds them.

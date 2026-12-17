@@ -326,11 +326,11 @@ pub fn watch<S: ReleaseSource>(
 ) {
     let mut published: Option<Version> = None;
     loop {
-        if let Some(newest) = checker.check() {
-            if published.as_ref() != Some(&newest) {
-                published = Some(newest.clone());
-                publish(newest);
-            }
+        if let Some(newest) = checker.check()
+            && published.as_ref() != Some(&newest)
+        {
+            published = Some(newest.clone());
+            publish(newest);
         }
         if stop.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
             return;
@@ -344,7 +344,7 @@ pub fn current_version() -> Version {
 }
 
 #[cfg(windows)]
-pub use github::{install_update, GithubReleases};
+pub use github::{GithubReleases, install_update};
 
 #[cfg(windows)]
 mod github {
@@ -355,8 +355,8 @@ mod github {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
     use super::{
-        current_version, is_allowed_url, next_hop, parse_latest_release, Checker, Hop, Release,
-        ReleaseSource, LATEST_RELEASE_URL, SETUP_ARGUMENTS,
+        Checker, Hop, LATEST_RELEASE_URL, Release, ReleaseSource, SETUP_ARGUMENTS, current_version,
+        is_allowed_url, next_hop, parse_latest_release,
     };
 
     const RELEASE_LIMIT_BYTES: u64 = 1024 * 1024;

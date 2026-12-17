@@ -46,11 +46,11 @@ The first version submitted must be **0.5.0 or later**. Dongleless 0.4 and earli
      --short-description "Lovense Connect without a dongle" \
      --description "Dongleless is a Windows tray program that lets Lovense Connect use the PC's own Bluetooth instead of the USB dongle. It is an independent project, not affiliated with Lovense." \
      --release-notes-url https://github.com/aeternus-oss/dongleless/releases/tag/v0.5.0 \
-     --output winget-out --dry-run
+     --dry-run
    ```
 
-   Komac downloads the setup, detects Inno Setup and fills `InstallerSha256` and `ProductCode`. Check that the installer manifest has `InstallerType: inno`, `Scope: user`, the release asset URL, the `ProductCode` of `installer/dongleless.iss` followed by `_is1`, and that `InstallerSha256` matches the setup's line in `SHA256SUMS`. Keep the text neutral, as in the template.
-5. Run the same command with `--submit` instead of `--output winget-out --dry-run`. Komac opens the pull request from your fork.
+   With `--dry-run`, Komac prints the manifests and submits nothing; compare them with `winget/`. Komac downloads the setup, detects Inno Setup and fills `InstallerSha256` and `ProductCode`. Check that the installer manifest has `InstallerType: inno`, `Scope: user`, the release asset URL, the `ProductCode` of `installer/dongleless.iss` followed by `_is1`, and that `InstallerSha256` matches the setup's line in `SHA256SUMS`. Keep the text neutral, as in the template.
+5. Run the same command with `--submit` instead of `--dry-run`. Komac opens the pull request from your fork.
 6. Follow the pull request until it is merged: answer the moderators and fix what the validation pipeline reports.
 
 ## 4. Add the `WINGET_TOKEN` secret

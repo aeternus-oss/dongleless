@@ -54,7 +54,7 @@ Dongleless 0.2 instalaba el controlador de puertos serie virtuales com0com y un 
 2. Abre Lovense Connect como siempre. Dongleless lo cierra y lo vuelve a abrir una vez, con un puerto de depuración, para poder desbloquearlo. Es normal.
 3. Cuando el icono de Dongleless junto al reloj diga **Listo**, elige **Add Toy(s)** en Connect. Connect busca por Bluetooth.
 
-El icono está junto al reloj; en Windows 11 puede estar bajo **^**. Te dice lo que está pasando. Pasa el puntero sobre él para leer el mensaje, o haz clic (con el botón izquierdo o derecho) para abrir su menú, que también lo muestra. Cada estado tiene su propia forma (una marca de verificación, un reloj de arena, una cruz o un guion), además de su propio color.
+El icono está junto al reloj; en Windows 11 puede estar bajo **^**. Te dice lo que está pasando. Pasa el puntero sobre él para leer el mensaje, o haz clic (con el botón izquierdo o derecho) para abrir su menú, que también lo muestra. Una pequeña insignia sobre el icono de Dongleless muestra el estado con su propia forma (una marca de verificación, tres puntos, un guion o un signo de exclamación), además de su propio color.
 
 Si abres Dongleless cuando ya se está ejecutando, no aparece un segundo icono. El icono que ya está muestra una notificación que dice que Dongleless ya se está ejecutando y dónde encontrarlo.
 

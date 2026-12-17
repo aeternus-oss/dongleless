@@ -4,7 +4,7 @@ use dongleless::connect::State;
 use dongleless::texts::Texts;
 use dongleless::tray::{
     Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, color,
-    icon_event, state_icon,
+    icon_event, legacy_icon_event, state_icon,
 };
 
 const AMBER: [u8; 3] = [0xe0, 0xa1, 0x00];
@@ -23,18 +23,22 @@ fn pixel(icon: &[u8], x: usize, y: usize, size: usize) -> [u8; 4] {
     icon[offset..offset + 4].try_into().unwrap()
 }
 
-/// A point of the circle that no glyph reaches, as red, green and blue.
+/// A point of the badge that no glyph reaches, as red, green and blue.
 fn background(icon: &[u8], size: usize) -> [u8; 3] {
-    let [blue, green, red, _] = pixel(icon, size / 2, size / 8, size);
+    let [blue, green, red, _] = pixel(icon, size * 22 / 32, size * 13 / 32, size);
     [red, green, blue]
 }
 
-/// Which pixels of the icon are white: the shape of its glyph.
+/// Which pixels of the badge are white: the shape of its glyph.
 fn glyph(state: State, size: u32) -> Vec<bool> {
     let icon = state_icon(state, size);
     let size = size as usize;
     (0..size * size)
-        .map(|at| pixel(&icon, at % size, at / size, size) == [0xff; 4])
+        .map(|at| {
+            let from_center = |index: usize| (index as f64 + 0.5) / size as f64 - 0.69;
+            from_center(at % size).hypot(from_center(at / size)) <= 0.31
+                && pixel(&icon, at % size, at / size, size) == [0xff; 4]
+        })
         .collect()
 }
 
@@ -59,6 +63,25 @@ fn an_icon_is_a_32_bit_ico_with_a_transparent_corner() {
     assert_eq!([22, 26, 30].map(|at| number(&icon, at, 4)), [40, 32, 64]);
     assert_eq!(background(&icon, 32), GREEN);
     assert_eq!(pixel(&icon, 0, 0, 32), [0; 4]);
+}
+
+#[test]
+fn the_icon_carries_the_approved_mark_beside_the_badge() {
+    for state in STATES {
+        let icon = state_icon(state, 32);
+
+        // The white dot at the centre of the waves, and the pink square above it.
+        assert_eq!(pixel(&icon, 14, 14, 32), [0xff; 4]);
+        let [blue, green, red, alpha] = pixel(&icon, 16, 3, 32);
+        assert!(red > 200 && green < 100 && blue > 100 && alpha == 255);
+    }
+}
+
+#[test]
+fn an_icon_without_version_4_opens_the_menu_on_either_button() {
+    assert_eq!(legacy_icon_event(0x202), Some(Event::MenuRequested));
+    assert_eq!(legacy_icon_event(0x205), Some(Event::MenuRequested));
+    assert_eq!(legacy_icon_event(0x200), None);
 }
 
 #[test]
@@ -121,7 +144,7 @@ impl Shell for FakeShell {
         let size = image[4];
         self.sizes.push(u32::from(size));
         let size = usize::from(size);
-        let at = 40 + ((size - 1 - size / 8) * size + size / 2) * 4;
+        let at = 40 + ((size - 1 - size * 13 / 32) * size + size * 22 / 32) * 4;
         let shown = [image[at + 2], image[at + 1], image[at]];
         self.calls
             .push(Call::Notify(action, tooltip.to_owned(), shown));

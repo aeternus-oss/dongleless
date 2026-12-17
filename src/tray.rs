@@ -19,6 +19,9 @@ const RETRY_LIMIT: Duration = Duration::from_secs(60);
 const CONTEXT_MENU: u32 = 0x007b;
 const ICON_SELECTED: u32 = 0x0400;
 const ICON_KEY_SELECTED: u32 = 0x0401;
+// WM_LBUTTONUP and WM_RBUTTONUP.
+const LEFT_BUTTON_UP: u32 = 0x0202;
+const RIGHT_BUTTON_UP: u32 = 0x0205;
 /// The bytes of an ICO file before its image.
 pub const ICO_HEADER_BYTES: usize = 6 + 16;
 const BITMAP_HEADER_BYTES: u32 = 40;
@@ -107,6 +110,12 @@ pub fn icon_event(notification: u32) -> Option<Event> {
         CONTEXT_MENU | ICON_SELECTED | ICON_KEY_SELECTED
     )
     .then_some(Event::MenuRequested)
+}
+
+/// The event for a callback of an icon Windows refused version 4 for, which reports the
+/// mouse buttons instead.
+pub fn legacy_icon_event(notification: u32) -> Option<Event> {
+    matches!(notification, LEFT_BUTTON_UP | RIGHT_BUTTON_UP).then_some(Event::MenuRequested)
 }
 
 /// Methods take `&self` because the open menu keeps delivering events.
@@ -243,16 +252,25 @@ const fn glyph(state: State) -> &'static [Stroke] {
     match state {
         State::Ready => &[[(0.28, 0.52), (0.43, 0.67)], [(0.43, 0.67), (0.72, 0.36)]],
         State::Waiting => &[
-            [(0.28, 0.5), (0.28, 0.5)],
+            [(0.22, 0.5), (0.22, 0.5)],
             [(0.5, 0.5), (0.5, 0.5)],
-            [(0.72, 0.5), (0.72, 0.5)],
+            [(0.78, 0.5), (0.78, 0.5)],
         ],
         State::NotInstalled => &[[(0.28, 0.5), (0.72, 0.5)]],
-        State::Error => &[[(0.5, 0.26), (0.5, 0.54)], [(0.5, 0.74), (0.5, 0.74)]],
+        State::Error => &[[(0.5, 0.24), (0.5, 0.48)], [(0.5, 0.77), (0.5, 0.77)]],
     }
 }
 
-/// Half the thickness of a glyph, as a fraction of the icon's side.
+/// The state badge, as fractions of the icon's side.
+const BADGE_CENTER: f64 = 0.69;
+const BADGE_RADIUS: f64 = 0.31;
+/// The side of the square a glyph is drawn in, as a fraction of the icon's side.
+const GLYPH_SCALE: f64 = 0.75;
+
+/// Samples per pixel side that smooth the edges of the mark.
+const SAMPLES: u32 = 4;
+
+/// Half the thickness of a glyph, as a fraction of its square's side.
 const STROKE_RADIUS: f64 = 0.085;
 
 fn distance_to((x, y): (f64, f64), [(ax, ay), (bx, by)]: Stroke) -> f64 {
@@ -266,8 +284,58 @@ fn distance_to((x, y): (f64, f64), [(ax, ay), (bx, by)]: Stroke) -> f64 {
     (x - ax - along * dx).hypot(y - ay - along * dy)
 }
 
-/// An ICO file holding the state's circle and white glyph on a transparent square of `size`
-/// pixels, kept between 16 and 255.
+/// The colour of one point of the mark, in the 256-unit square of the SVG, or `None`
+/// outside its rounded square.
+fn mark_sample(x: f64, y: f64) -> Option<[f64; 3]> {
+    let (dx, dy) = (x - 128.0, y - 128.0);
+    if (dx.abs() - 64.0).max(0.0).hypot((dy.abs() - 64.0).max(0.0)) > 56.0 {
+        return None;
+    }
+    // Each pair of waves is centred on the dot: its radius and half its chord.
+    let wave = [(62.0_f64, 44.0_f64), (104.0, 72.0)]
+        .iter()
+        .any(|&(radius, half_chord)| {
+            let end = radius.mul_add(radius, -(half_chord * half_chord)).sqrt();
+            let distance = if dy.abs() * end <= dx.abs() * half_chord {
+                (dx.hypot(dy) - radius).abs()
+            } else {
+                (dx.abs() - end).hypot(dy.abs() - half_chord)
+            };
+            distance <= 11.0
+        });
+    if wave || dx.hypot(dy) <= 24.0 {
+        return Some([255.0; 3]);
+    }
+    let along = ((x - 8.0 + y - 8.0) / 480.0).clamp(0.0, 1.0);
+    let blend = |from: f64, to: f64| (to - from).mul_add(along, from);
+    Some([blend(255.0, 208.0), blend(95.0, 20.0), blend(168.0, 110.0)])
+}
+
+/// The BGRA pixel of the mark at column `x` and row `y` of an icon `side` pixels wide.
+fn mark_pixel(x: u32, y: u32, side: f64) -> [u8; 4] {
+    let at = |pixel: u32, sample: u32| {
+        (f64::from(pixel) + (f64::from(sample) + 0.5) / f64::from(SAMPLES)) * 256.0 / side
+    };
+    let mut total = [0.0; 3];
+    let mut covered = 0.0;
+    for row in 0..SAMPLES {
+        for column in 0..SAMPLES {
+            if let Some(colour) = mark_sample(at(x, column), at(y, row)) {
+                total = std::array::from_fn(|channel| total[channel] + colour[channel]);
+                covered += 1.0;
+            }
+        }
+    }
+    if covered == 0.0 {
+        return [0; 4];
+    }
+    let [red, green, blue] = total.map(|sum: f64| (sum / covered).round() as u8);
+    let alpha = (covered * 255.0 / f64::from(SAMPLES * SAMPLES)).round() as u8;
+    [blue, green, red, alpha]
+}
+
+/// An ICO file holding the app's mark, as in `assets/dongleless.svg`, with the state's badge
+/// and white glyph at its bottom right, `size` pixels a side, kept between 16 and 255.
 pub fn state_icon(state: State, size: u32) -> Vec<u8> {
     let size = size.clamp(ICON_SIZE_MINIMUM, ICON_SIZE_LIMIT);
     let [red, green, blue] = color(state);
@@ -300,21 +368,26 @@ pub fn state_icon(state: State, size: u32) -> Vec<u8> {
     icon.extend([0; 24]);
 
     let side = f64::from(size);
-    let radius = side / 2.0 - side / 16.0;
-    let center = side / 2.0;
     // Rows are stored from the bottom up.
     for y in (0..size).rev() {
         for x in 0..size {
             let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let from_badge = (px / side - BADGE_CENTER, py / side - BADGE_CENTER);
+            if from_badge.0.hypot(from_badge.1) > BADGE_RADIUS {
+                icon.extend(mark_pixel(x, y, side));
+                continue;
+            }
+            let point = (
+                from_badge.0 / GLYPH_SCALE + 0.5,
+                from_badge.1 / GLYPH_SCALE + 0.5,
+            );
             let marked = glyph(state)
                 .iter()
-                .any(|&stroke| distance_to((px / side, py / side), stroke) <= STROKE_RADIUS);
+                .any(|&stroke| distance_to(point, stroke) <= STROKE_RADIUS);
             icon.extend(if marked {
                 [255; 4]
-            } else if (px - center).hypot(py - center) <= radius {
-                [blue, green, red, 255]
             } else {
-                [0; 4]
+                [blue, green, red, 255]
             });
         }
     }

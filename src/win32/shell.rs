@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::core::GUID;
 
-use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, icon_event};
+use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, icon_event, legacy_icon_event};
 
 const CLASS_NAME: &str = "Dongleless.Tray";
 /// What the notification area sends for mouse events over the icon.
@@ -265,6 +265,8 @@ struct Context<'a> {
     icon: Cell<HICON>,
     /// Whether the icon was added under [`ICON_GUID`] or under its window and number.
     by_guid: Cell<bool>,
+    /// Whether Windows refused version 4, so callbacks report mouse buttons.
+    legacy_callbacks: Cell<bool>,
     /// Where the click or key that asked for the menu happened.
     anchor: Cell<Option<POINT>>,
     taskbar_created: u32,
@@ -334,6 +336,7 @@ impl<'a> Window<'a> {
             handler,
             icon: Cell::new(std::ptr::null_mut()),
             by_guid: Cell::new(true),
+            legacy_callbacks: Cell::new(false),
             anchor: Cell::new(None),
             taskbar_created,
             second_launch,
@@ -418,6 +421,8 @@ unsafe extern "system" fn window_procedure(
     };
     if let Some(context) = context {
         let event = match message {
+            // Without version 4 `wparam` is the icon's number, not an anchor.
+            TRAY_MESSAGE if context.legacy_callbacks.get() => legacy_icon_event(lparam as u32),
             TRAY_MESSAGE => {
                 // Version 4 puts the event in the low word and the anchor in `wparam`.
                 let event = icon_event(lparam as u32 & 0xffff);
@@ -494,7 +499,9 @@ impl Tray<'_> {
             return false;
         }
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        if !Self::send(NIM_SETVERSION, data) {
+        let versioned = Self::send(NIM_SETVERSION, data);
+        self.context.legacy_callbacks.set(!versioned);
+        if !versioned {
             log::warn!("Cannot set the tray icon version");
         }
         true

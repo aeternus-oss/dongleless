@@ -54,7 +54,7 @@ Dongleless 0.2 installed the com0com virtual serial port driver and a pair of vi
 2. Open Lovense Connect as you always do. Dongleless closes it and opens it again once, with a debugging port, so it can unlock it. This is expected.
 3. When the Dongleless icon next to the clock says **Ready**, choose **Add Toy(s)** in Connect. Connect searches over Bluetooth.
 
-The icon is next to the clock; on Windows 11 it may be under **^**. It tells you what is happening. Hover over it to read the message, or click it (left or right button) to open its menu, which shows the message too. Each status has its own shape (a check mark, an hourglass, a cross or a dash) as well as its own color.
+The icon is next to the clock; on Windows 11 it may be under **^**. It tells you what is happening. Hover over it to read the message, or click it (left or right button) to open its menu, which shows the message too. A small badge on the Dongleless icon shows the status with its own shape (a check mark, three dots, a dash or an exclamation mark) as well as its own color.
 
 If you open Dongleless while it is already running, no second icon appears. The running icon shows a notification that says Dongleless is already running and where to find it.
 

@@ -106,7 +106,7 @@ gh attestation verify Dongleless-win-Setup.exe --repo aeternus-oss/dongleless
 
 Abre **Configuración > Aplicaciones > Aplicaciones instaladas**, busca **Dongleless** y elige **Desinstalar**.
 
-Esto quita la entrada de inicio de sesión, detiene Dongleless y quita el programa y su entrada del menú Inicio. Si Lovense Connect sigue abierto con el puerto de depuración que abrió Dongleless, la desinstalación lo cierra, como hace **Salir**, así tus juguetes se desconectan; la próxima vez que abras Connect se inicia de forma normal. Un Connect que Dongleless no reinició se queda como está.
+Esto quita la entrada de inicio de sesión, detiene Dongleless y quita el programa y su entrada del menú Inicio. Si Lovense Connect sigue abierto con el puerto de depuración que abrió Dongleless, la desinstalación lo cierra, como hace **Salir**, así tus juguetes se desconectan; la próxima vez que abras Connect se inicia de forma normal. Un Connect sin puerto de depuración se queda como está.
 
 ## Riesgos
 

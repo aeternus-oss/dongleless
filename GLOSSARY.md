@@ -17,3 +17,9 @@
 **Connect inspection**: the read-only report on how Connect is built and where it opens the dongle port.
 
 **Locale**: one language of Dongleless's texts.
+
+**Overflow area**: the Windows 11 hidden-icons menu behind the ^ button next to the clock, where new notification area icons start.
+
+**Setup**: the installer a user downloads and runs, `Dongleless-Setup.exe`.
+
+**Updater**: the part of the running program that finds, verifies and starts a newer Setup.

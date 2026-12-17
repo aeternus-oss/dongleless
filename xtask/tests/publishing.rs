@@ -9,10 +9,8 @@ use support::{all_workflows, collapse_whitespace, read};
 
 const READMES: [&str; 2] = ["README.md", "README.es.md"];
 const POLICY_HEADING: &str = "## Code signing policy";
-const ENGLISH_PRIVACY: &str =
-    "Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1.";
-const SPANISH_PRIVACY: &str =
-    "Dongleless no recopila ningún dato; solo se comunica con Lovense Connect en 127.0.0.1.";
+const ENGLISH_PRIVACY: &str = "Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates.";
+const SPANISH_PRIVACY: &str = "Dongleless no recopila ningún dato; solo se comunica con Lovense Connect en 127.0.0.1 y con GitHub para buscar y descargar actualizaciones.";
 const STABLE_CHECKS: [&str; 3] = ["zizmor", "build", "secrets"];
 
 /// The text of a `## <heading>` section up to the next `## ` heading.

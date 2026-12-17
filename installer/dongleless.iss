@@ -52,6 +52,13 @@ Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
 OutputBaseFilename=Dongleless-Setup-{#AppVersion}
+SetupIconFile=..\assets\dongleless.ico
+; Release builds with Authenticode pass /DSignTool=<name> and /S<name>=<command> to ISCC
+; (docs/signing.md); every other build stays unsigned.
+#ifdef SignTool
+SignTool={#SignTool}
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"

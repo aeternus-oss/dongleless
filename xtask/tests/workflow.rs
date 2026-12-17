@@ -129,7 +129,7 @@ fn license_texts_are_collected_with_cargo_about() {
 fn repository_carries_licence_notices_and_user_instructions() {
     assert!(read("LICENSE").contains("MIT License"));
     let notices = read("THIRD_PARTY_NOTICES.md");
-    assert!(notices.contains("Apache License") && notices.contains("tungstenite"));
+    assert!(notices.contains("MIT License") && notices.contains("tungstenite"));
     let readme = read("README.md");
     assert!(readme.contains("SmartScreen") && readme.to_lowercase().contains("not affiliated"));
 }

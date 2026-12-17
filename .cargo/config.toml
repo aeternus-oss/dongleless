@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --package xtask --"
+
+# The release program must run without the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

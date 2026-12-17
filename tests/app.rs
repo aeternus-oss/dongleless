@@ -1,12 +1,12 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{channel, Sender};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use dongleless::app::{
-    claim_single_instance, utc_time, watch, LogFile, Logger, Program, INSTANCE_MUTEX,
+    INSTANCE_MUTEX, LogFile, Logger, Program, claim_single_instance, utc_time, watch,
 };
 use dongleless::cdp::CdpDebugger;
 use dongleless::connect::{ConnectController, ConnectProcess, ConnectProcesses, State};

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dongleless::connect::State;
-use dongleless::texts::{choose, Texts};
+use dongleless::texts::{Texts, choose};
 use fluent_bundle::FluentResource;
 
 const TAGS: [&str; 12] = [

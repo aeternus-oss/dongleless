@@ -8,20 +8,20 @@ use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAG
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, IsWindow, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, MB_ICONINFORMATION,
-    MB_OK, MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IsWindow, MB_ICONINFORMATION, MB_OK,
+    MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
-use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, ICON_SIZE};
+use crate::tray::{Action, Choice, Event, ICON_SIZE, Menu, Shell, UpdateItem};
 
 const CLASS_NAME: &str = "Dongleless.Tray";
 /// What the notification area sends for mouse events over the icon.

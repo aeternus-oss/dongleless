@@ -6,9 +6,8 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 10] = [
+const PROGRAM_CRATES: [&str; 9] = [
     "fluent-bundle",
-    "fluent-langneg",
     "log",
     "minisign-verify",
     "semver",
@@ -98,9 +97,11 @@ fn removed_libraries_are_not_shipped_or_declared() {
 #[test]
 fn the_build_never_packs_with_upx() {
     assert!(!workflow().to_lowercase().contains("upx"));
-    assert!(!collapse_whitespace(&read("Cargo.toml"))
-        .to_lowercase()
-        .contains("upx"));
+    assert!(
+        !collapse_whitespace(&read("Cargo.toml"))
+            .to_lowercase()
+            .contains("upx")
+    );
 }
 
 fn readme_outside_upgrade_note(text: &str, heading: &str) -> String {
@@ -214,16 +215,7 @@ fn no_python_file_or_project_remains() {
 }
 
 #[test]
-fn fluent_langneg_is_0_14_2_in_the_manifest_and_the_notices() {
-    let manifest = read("Cargo.toml");
-    assert!(
-        manifest
-            .lines()
-            .any(|line| line.trim() == "fluent-langneg = \"0.14.2\""),
-        "Cargo.toml does not pin fluent-langneg 0.14.2"
-    );
-    assert!(
-        read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
-        "THIRD_PARTY_NOTICES.md does not list fluent-langneg 0.14.2"
-    );
+fn fluent_langneg_is_no_direct_dependency() {
+    let dependencies = program_dependencies(&read("Cargo.toml"));
+    assert!(!dependencies.iter().any(|name| name == "fluent-langneg"));
 }

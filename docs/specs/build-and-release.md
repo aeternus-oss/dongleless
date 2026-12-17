@@ -93,3 +93,11 @@ Both READMEs SHALL describe the wizard, updates, uninstall and the SmartScreen w
 #### Scenario: README check
 - WHEN a test reads both READMEs
 - THEN neither mentions Velopack and both name the new setup
+
+### Requirement: Winget submission of tagged releases
+Source: #45 S1
+`winget/` SHALL hold a neutral multi-file manifest template for `Aeternus.Dongleless`, and a `v*` tag SHALL submit the release to winget with a pinned, hash-checked Komac only when `WINGET_TOKEN` exists; `docs/winget.md` SHALL describe the manual first submission.
+
+#### Scenario: No token
+- WHEN a tag is pushed without `WINGET_TOKEN`
+- THEN the winget job logs a skip and succeeds

@@ -6,3 +6,5 @@ error = 문제가 발생했습니다. Lovense Connect를 닫고 몇 초 기다�
 quit = 종료
 update_available = 업데이트 있음: 설치하고 다시 시작
 update_restart = 업데이트 중입니다. Dongleless가 자동으로 다시 시작됩니다.
+welcome_title = Dongleless에 오신 것을 환영합니다
+welcome = Dongleless가 시계 옆에서 실행 중입니다. 이제 Lovense Connect를 여세요.

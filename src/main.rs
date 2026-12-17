@@ -1,16 +1,17 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use dongleless::{app, inspect, texts::Texts, update};
-use velopack::VelopackApp;
+use dongleless::{app, inspect, texts::Texts};
 
-const USAGE: &str = "usage: dongleless [tray | inspect-connect | --version]";
+const USAGE: &str = "usage: dongleless [tray [--welcome] | inspect-connect | --quit | --version]";
 
 fn dispatch(arguments: &[String]) -> i32 {
     match arguments.split_first() {
-        None => app::run(&Texts::for_user()),
+        None => app::run(&Texts::for_user(), false),
         Some((command, rest)) => match command.as_str() {
-            "tray" if rest.is_empty() => app::run(&Texts::for_user()),
+            "tray" if rest.is_empty() => app::run(&Texts::for_user(), false),
+            "tray" if rest == ["--welcome"] => app::run(&Texts::for_user(), true),
+            "--quit" if rest.is_empty() => app::quit(),
             "inspect-connect" => inspect::run(rest),
             "--version" | "-V" if rest.is_empty() => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
@@ -29,7 +30,6 @@ fn dispatch(arguments: &[String]) -> i32 {
 }
 
 fn main() {
-    update::with_install_hooks(VelopackApp::build().set_auto_apply_on_startup(false)).run();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(dispatch(&arguments));
 }

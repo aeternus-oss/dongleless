@@ -6,3 +6,5 @@ error = Что-то пошло не так. Закройте Lovense Connect, п
 quit = Выход
 update_available = Доступно обновление: установить и перезапустить
 update_restart = Идёт обновление. Dongleless перезапустится сам.
+welcome_title = Добро пожаловать в Dongleless
+welcome = Dongleless работает рядом с часами. Теперь откройте Lovense Connect.

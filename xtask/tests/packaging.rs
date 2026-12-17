@@ -6,15 +6,16 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 9] = [
+const PROGRAM_CRATES: [&str; 10] = [
     "fluent-bundle",
     "fluent-langneg",
     "log",
+    "minisign-verify",
     "semver",
     "serde_json",
     "tungstenite",
     "unic-langid",
-    "velopack",
+    "ureq",
     "windows-sys",
 ];
 
@@ -128,17 +129,17 @@ fn readmes_mention_com0com_only_in_the_upgrade_note_and_name_inspect_connect() {
 }
 
 #[test]
-fn readmes_tell_users_of_0_4_or_earlier_to_uninstall_it_first() {
+fn readmes_say_the_setup_removes_0_4_or_earlier_first() {
     for (name, heading, uninstall) in [
         (
             "README.md",
             "Upgrading from 0.4 or earlier",
-            "Uninstall the old version once",
+            "it runs its uninstaller first",
         ),
         (
             "README.es.md",
             "Actualizar desde 0.4 o anterior",
-            "Desinstala la versión antigua una vez",
+            "ejecuta primero su desinstalador",
         ),
     ] {
         let text = read(name);
@@ -152,17 +153,28 @@ fn readmes_tell_users_of_0_4_or_earlier_to_uninstall_it_first() {
 }
 
 #[test]
-fn readmes_describe_the_velopack_setup_and_no_inno_installer() {
+fn readmes_describe_the_inno_setup_wizard_updates_and_smartscreen_without_velopack() {
     for name in ["README.md", "README.es.md"] {
         let text = read(name);
-        assert!(text.contains("Dongleless-win-Setup.exe"), "{name}");
-        assert!(text.contains("%LOCALAPPDATA%\\Dongleless"), "{name}");
+        for wanted in [
+            "Dongleless-Setup-<",
+            ".exe.minisig",
+            "%LOCALAPPDATA%\\Programs\\Dongleless",
+            "%LOCALAPPDATA%\\Dongleless",
+            "SmartScreen",
+            "Inno Setup",
+            "minisign",
+            "--quit",
+        ] {
+            assert!(text.contains(wanted), "{name}: {wanted}");
+        }
         let lowered = text.to_lowercase();
         for stale in [
-            "inno",
-            "installer/",
-            "xtask -- messages",
-            "dongleless-setup-",
+            "velopack",
+            "vpk",
+            "win-setup",
+            "releases.win.json",
+            "\\current\\",
         ] {
             assert!(!lowered.contains(stale), "{name}: {stale}");
         }
@@ -199,4 +211,19 @@ fn no_python_file_or_project_remains() {
     python_files(&support::root(), &mut found);
     python_files(&support::root().join(".github"), &mut found);
     assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn fluent_langneg_is_0_14_2_in_the_manifest_and_the_notices() {
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest
+            .lines()
+            .any(|line| line.trim() == "fluent-langneg = \"0.14.2\""),
+        "Cargo.toml does not pin fluent-langneg 0.14.2"
+    );
+    assert!(
+        read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
+        "THIRD_PARTY_NOTICES.md does not list fluent-langneg 0.14.2"
+    );
 }

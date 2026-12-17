@@ -14,11 +14,11 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
-    GetMessageW, GetWindowLongPtrW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
-    TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, MF_GRAYED, MF_STRING, MSG,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSEXW,
+    GetMessageW, GetWindowLongPtrW, IsWindow, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    TrackPopupMenu, TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, MB_ICONINFORMATION,
+    MB_OK, MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, ICON_SIZE};
@@ -90,17 +90,48 @@ pub fn create_mutex(name: &str) -> (bool, u32) {
     (!handle.is_null(), error)
 }
 
-/// Asks a running tray of this user to quit, as Quit in its menu would, and does not wait.
-pub fn close_tray() {
+/// The tray window of this user, found by its class.
+fn tray_window() -> HWND {
     let class_name = wide(CLASS_NAME);
     // SAFETY: the class name is NUL-terminated and a null title matches any window.
-    let window = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
-    if window.is_null() {
-        return;
+    unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) }
+}
+
+/// The tray of this user as another Dongleless process sees it.
+pub struct WindowsTray;
+
+impl crate::app::RunningTray for WindowsTray {
+    fn close(&mut self) -> bool {
+        let window = tray_window();
+        if window.is_null() {
+            return false;
+        }
+        // SAFETY: posting takes plain values and fails harmlessly once the window is gone.
+        if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
+            log::warn!("{}", failure("Cannot ask the tray to quit"));
+        }
+        true
     }
-    // SAFETY: posting takes plain values and fails harmlessly once the window is gone.
-    if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
-        log::warn!("{}", failure("Cannot ask the tray to quit"));
+
+    fn is_open(&mut self) -> bool {
+        !tray_window().is_null()
+    }
+}
+
+/// Shows `text` in a message box titled `title` and returns once it is closed.
+pub fn show_message(title: &str, text: &str) {
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window is needed.
+    let shown = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+        )
+    };
+    if shown == 0 {
+        log::error!("{}", failure("Cannot show the message"));
     }
 }
 

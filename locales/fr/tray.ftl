@@ -6,3 +6,5 @@ error = Un problème est survenu. Fermez Lovense Connect, patientez quelques sec
 quit = Quitter
 update_available = Mise à jour disponible : installer et redémarrer
 update_restart = Mise à jour en cours. Dongleless redémarre tout seul.
+welcome_title = Bienvenue dans Dongleless
+welcome = Dongleless fonctionne à côté de l'horloge. Ouvrez maintenant Lovense Connect.

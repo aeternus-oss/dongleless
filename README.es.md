@@ -24,18 +24,19 @@ Dongleless nunca cambia los archivos ni los accesos directos de Lovense, y nunca
 
 ## Instalación
 
-1. Descarga `Dongleless-win-Setup.exe` y `SHA256SUMS` desde la página de [Releases](../../releases) y [comprueba la descarga](#comprobar-la-descarga).
-2. Abre el instalador. Instala Dongleless solo para tu usuario, en `%LOCALAPPDATA%\Dongleless`, así que Windows no pide permiso de administrador.
+1. Descarga `Dongleless-Setup-<versión>.exe` y `SHA256SUMS` desde la página de [Releases](../../releases) y [comprueba la descarga](#comprobar-la-descarga).
+2. Abre el instalador y elige su idioma. Instala Dongleless solo para tu usuario, de forma predeterminada en `%LOCALAPPDATA%\Programs\Dongleless`, así que Windows no pide permiso de administrador. Puedes elegir otra carpeta.
 3. Si Windows muestra una ventana azul **Windows protegió tu PC** (SmartScreen), elige **Más información** y luego **Ejecutar de todas formas**. El instalador no tiene firma de código, así que Windows todavía no conoce a su editor. Hazlo solo con un archivo que descargaste de la página de Releases de este repositorio.
-4. El instalador no hace preguntas: instala Dongleless, añade **Dongleless** al menú Inicio e inicia el icono. Después, Dongleless se inicia solo cada vez que inicias sesión en Windows. No instala ningún controlador.
+4. El instalador ofrece un acceso directo en el escritorio e iniciar Dongleless cada vez que inicias sesión en Windows; las dos opciones vienen marcadas. Añade **Dongleless** al menú Inicio y no instala ningún controlador.
+5. En la última página, deja marcada la opción de abrir Dongleless. Una ventana de bienvenida te dice que Dongleless funciona junto al reloj y que ya puedes abrir Lovense Connect. Solo aparece tras esta instalación, no tras una actualización ni al iniciar sesión.
 
 ### Actualizaciones
 
-Dongleless consulta las [Releases](../../releases) de este repositorio al iniciarse y cada 6 horas. Cuando hay una versión más nueva, haz clic derecho en el icono: el menú muestra **Actualización disponible: instalar y reiniciar**. No se descarga nada hasta que lo eliges. Entonces Dongleless descarga la actualización, cierra Lovense Connect, instala la actualización y vuelve a iniciarse. Si la consulta falla, por ejemplo sin internet, no cambia nada y lo intenta más tarde.
+Dongleless consulta las [Releases](../../releases) de este repositorio al iniciarse y cada 6 horas. Cuando hay una versión más nueva, haz clic derecho en el icono: el menú muestra **Actualización disponible: instalar y reiniciar**. No se descarga nada hasta que lo eliges. Entonces Dongleless descarga el nuevo instalador en `%LOCALAPPDATA%\Dongleless` y lo comprueba con la clave pública minisign y la versión de la release antes de ejecutar nada. Un instalador que no coincide con la clave, o que se hizo para otra versión, se borra y nunca se ejecuta; el icono sigue funcionando y vuelve a ofrecer la actualización. Un instalador que coincide se ejecuta con una ventana de progreso y sin preguntas: cierra Dongleless y Lovense Connect, instala la actualización y vuelve a iniciar Dongleless. Si la consulta falla, por ejemplo sin internet, no cambia nada y lo intenta más tarde.
 
 ### Actualizar desde 0.4 o anterior
 
-Dongleless 0.4 y las versiones anteriores usaban otro instalador, que ponía el programa en `C:\Program Files\Dongleless` y lo iniciaba para todos los usuarios al iniciar sesión. Esta versión no puede reemplazarlo. Desinstala la versión antigua una vez, en **Configuración > Aplicaciones > Aplicaciones instaladas**, antes de instalar esta. Si no, se inician dos copias de Dongleless cada vez que inicias sesión.
+Dongleless 0.4 y las versiones anteriores usaban otro instalador, que ponía el programa en `C:\Program Files\Dongleless` y lo iniciaba para todos los usuarios al iniciar sesión. Cuando el instalador encuentra esa versión antigua, ejecuta primero su desinstalador, que pide permiso de administrador. Si lo rechazas, el instalador se detiene sin instalar nada, así que nunca se inician dos copias de Dongleless al iniciar sesión.
 
 ### Actualizar desde 0.2
 
@@ -69,28 +70,29 @@ La extensión Lovense Cam Extension del navegador le pregunta a Connect, a trav�
 Dongleless habla inglés, español, portugués de Brasil, ruso, francés, alemán, japonés, italiano, polaco, coreano, chino simplificado y rumano. El inglés y el español están escritos a mano; los demás son traducciones automáticas, y las correcciones son bienvenidas.
 
 El icono sigue los idiomas para mostrar de Windows, en el orden en que Windows los lista: primero el idioma exacto (`pt-BR`), luego el idioma base (`pt`) y luego otra variante del mismo idioma (el portugués de Portugal recibe portugués de Brasil). El chino de China o de Singapur, o cualquier chino simplificado, recibe chino simplificado; las demás variantes de chino se omiten. Si nada coincide, usa inglés. Una frase que falte en una traducción se muestra en inglés.
-El instalador no hace preguntas, y sus mensajes de error están solo en inglés.
+El instalador pregunta su idioma al empezar y muestra cada página en el idioma que elijas.
 
 Si algo falla, el registro está en `%LOCALAPPDATA%\Dongleless\dongleless.log`. Adjúntalo cuando informes de un problema.
 
 ## Comandos
 
-Dongleless se instala en `%LOCALAPPDATA%\Dongleless`, con el programa en su carpeta `current`. Además de iniciar el icono, `Dongleless.exe` acepta estos comandos. Es un programa con ventanas, así que desde PowerShell ejecútalo con `Start-Process -Wait` para ver su código de salida:
+Dongleless se instala en `%LOCALAPPDATA%\Programs\Dongleless`, salvo que elijas otra carpeta. Además de iniciar el icono, `Dongleless.exe` acepta estos comandos. Es un programa con ventanas, así que desde PowerShell ejecútalo con `Start-Process -Wait` para ver su código de salida:
 
 ```powershell
-(Start-Process "$env:LOCALAPPDATA\Dongleless\current\Dongleless.exe" -ArgumentList "inspect-connect" -Wait -PassThru).ExitCode
+(Start-Process "$env:LOCALAPPDATA\Programs\Dongleless\Dongleless.exe" -ArgumentList "inspect-connect" -Wait -PassThru).ExitCode
 ```
 
 | Comando | Qué hace |
 | --- | --- |
 | `inspect-connect` | Escribe `%LOCALAPPDATA%\Dongleless\connect-inspection.json`, que describe cómo está construido Lovense Connect y por dónde llega al dongle. Solo lee: nunca cambia, reinicia ni cierra Connect. Ejecútalo mientras Connect funciona bajo Dongleless y adjunta el archivo cuando informes de que Connect cambió. |
+| `--quit` | Cierra el icono de Dongleless que esté abierto y un Lovense Connect que siga con su puerto de depuración, como hace **Salir**. Lo usan el instalador y el desinstalador. |
 
 ## Comprobar la descarga
 
-Cada release incluye `SHA256SUMS`, las sumas SHA-256 del instalador, de los paquetes de actualización y de `dongleless-<versión>.spdx.json`, la lista de materiales de software (SBOM) SPDX del código fuente y sus crates de Rust fijados. Comprueba siempre el instalador con ese archivo antes de ejecutarlo. En PowerShell, en la carpeta donde guardaste los dos archivos:
+Cada release incluye `SHA256SUMS`, las sumas SHA-256 del instalador, de su archivo minisign `Dongleless-Setup-<versión>.exe.minisig` y de `dongleless-<versión>.spdx.json`, la lista de materiales de software (SBOM) SPDX del código fuente y sus crates de Rust fijados. Comprueba siempre el instalador con ese archivo antes de ejecutarlo. En PowerShell, en la carpeta donde guardaste los dos archivos:
 
 ```powershell
-(Get-FileHash .\Dongleless-win-Setup.exe -Algorithm SHA256).Hash
+(Get-FileHash .\Dongleless-Setup-<versión>.exe -Algorithm SHA256).Hash
 Get-Content .\SHA256SUMS
 ```
 
@@ -99,14 +101,22 @@ Los dos hashes deben ser iguales (no importan las mayúsculas). En Linux o macOS
 Las releases compiladas mientras este repositorio es público tienen además una atestación de procedencia de compilación, que demuestra que el instalador lo compiló el flujo de trabajo de este repositorio. GitHub ofrece atestaciones a repositorios privados solo en Enterprise Cloud, así que las releases compiladas mientras el repositorio era privado no tienen ninguna; para ellas, `SHA256SUMS` es la única comprobación. Cuando una release tiene atestación, compruébala con la [CLI de GitHub](https://cli.github.com/):
 
 ```
-gh attestation verify Dongleless-win-Setup.exe --repo aeternus-oss/dongleless
+gh attestation verify Dongleless-Setup-<versión>.exe --repo aeternus-oss/dongleless
 ```
+
+La consulta de actualizaciones usa el archivo `.minisig` con esta clave pública, que también puedes usar tú con una versión de [minisign](https://jedisct1.github.io/minisign/) que lea claves poscuánticas:
+
+```
+minisign -Vm Dongleless-Setup-<versión>.exe -P U0y0xTOCa+O/8DU+sr4RJsteUe6O2BymzSygsJkGm+6Ajeh7omIOujWQ
+```
+
+Su comentario de confianza debe ser `version:<versión>`, la versión de la release.
 
 ## Desinstalación
 
 Abre **Configuración > Aplicaciones > Aplicaciones instaladas**, busca **Dongleless** y elige **Desinstalar**.
 
-Esto quita la entrada de inicio de sesión, detiene Dongleless y quita el programa y su entrada del menú Inicio. Si Lovense Connect sigue abierto con el puerto de depuración que abrió Dongleless, la desinstalación lo cierra, como hace **Salir**, así tus juguetes se desconectan; la próxima vez que abras Connect se inicia de forma normal. Un Connect sin puerto de depuración se queda como está.
+Esto detiene Dongleless y quita el programa, sus accesos directos y la entrada de inicio de sesión. Conserva `%LOCALAPPDATA%\Dongleless`, que guarda el registro; borra esa carpeta tú si no la quieres. Si Lovense Connect sigue abierto con el puerto de depuración que abrió Dongleless, la desinstalación lo cierra, como hace **Salir**, así tus juguetes se desconectan; la próxima vez que abras Connect se inicia de forma normal. Un Connect sin puerto de depuración se queda como está.
 
 ## Riesgos
 
@@ -130,7 +140,7 @@ Dongleless se publica bajo la [Licencia MIT](LICENSE). Consulta [THIRD_PARTY_NOT
 
 ## Para desarrolladores
 
-Dongleless es un único programa en Rust, `Dongleless.exe`, con su código en `src/`. `cargo build --release --target x86_64-pc-windows-msvc` lo compila; sin comando inicia el programa del icono, `inspect-connect` escribe el informe de inspección descrito en [Comandos](#comandos) y `--version` muestra su versión. `.github/workflows/build.yml` compila el programa en un runner de Windows con Cargo y lo empaqueta con `vpk pack` de [Velopack](https://velopack.io/) en el instalador, los paquetes de actualización completos y delta y `releases.win.json`, el feed que lee la consulta de actualizaciones; en las pull requests como artefacto y en las etiquetas `v*` como recursos de la release. El programa llama a `VelopackApp::build().run()` primero en `main`, que ejecuta los hooks de instalación y desinstalación que añaden y quitan la entrada `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`; la consulta de actualizaciones está en `src/update.rs`. La compilación falla si `Dongleless.exe` pesa más de 6 MiB.
+Dongleless es un único programa en Rust, `Dongleless.exe`, con su código en `src/`. `cargo build --release --target x86_64-pc-windows-msvc` lo compila; sin comando inicia el programa del icono, `inspect-connect` escribe el informe de inspección descrito en [Comandos](#comandos) y `--version` muestra su versión. `tray --welcome` inicia el icono y muestra la ventana de bienvenida, que pide el instalador tras una instalación interactiva, y `--quit` cierra el icono abierto para el instalador y el desinstalador. `.github/workflows/build.yml` compila el programa en un runner de Windows con Cargo y lo empaqueta con [Inno Setup](https://jrsoftware.org/isinfo.php) en `Dongleless-Setup-<versión>.exe`, con su archivo `.minisig`; en las pull requests como artefacto y en las etiquetas `v*` como recursos de la release. El instalador añade y quita la entrada de inicio de sesión `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. La consulta de actualizaciones está en `src/update.rs`: lee `releases/latest` de la API de GitHub con el TLS del propio Windows, solo sigue redirecciones a hosts de GitHub y ejecuta un instalador descargado solo después de que `minisign-verify` lo acepte para la versión ofrecida. La compilación falla si `Dongleless.exe` pesa más de 6 MiB.
 
 Las pruebas usan simulaciones, así que también se ejecutan en Linux; las pruebas que ejecutan el desbloqueo en una página simulada de Connect necesitan además `node`, y pasan sin ejecutarlo si `node` no está instalado. Antes de una pull request, ejecuta:
 

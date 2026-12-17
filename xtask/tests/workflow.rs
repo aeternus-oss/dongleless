@@ -246,14 +246,140 @@ fn a_tag_signs_the_setup_with_the_programs_minisign_key_or_fails() {
 }
 
 #[test]
-fn secrets_reach_only_the_signing_step() {
+fn secrets_reach_only_the_signing_step_and_the_winget_job() {
     let workflow = workflow();
     let signing = step(&job(&workflow, "build"), "Sign the setup with minisign");
+    let winget = job(&workflow, "winget");
     assert_eq!(
         workflow.matches("secrets.").count(),
-        signing.matches("secrets.").count()
+        signing.matches("secrets.").count() + winget.matches("secrets.").count()
     );
+    assert_eq!(winget.matches("secrets.").count(), 1, "{winget}");
     assert!(!workflow.contains("secrets: inherit"));
+}
+
+/// The steps of a job, each from its `- ` line up to the next.
+fn steps(job: &str) -> Vec<String> {
+    let (_, body) = job.split_once("    steps:\n").expect("the job has steps");
+    body.split("\n      - ")
+        .map(|step| step.trim_start_matches("      - ").to_string())
+        .collect()
+}
+
+#[test]
+fn the_winget_job_runs_after_the_release_on_tags_with_no_permissions() {
+    let workflow = workflow();
+    let winget = job(&workflow, "winget");
+    let (header, _) = winget
+        .split_once("    steps:\n")
+        .expect("the job has steps");
+    assert!(header.contains("    needs: [build, release]\n"), "{header}");
+    assert!(
+        header.contains("    if: startsWith(github.ref, 'refs/tags/v')\n"),
+        "{header}"
+    );
+    assert!(header.contains("    runs-on: ubuntu-latest\n"), "{header}");
+    assert!(header.contains("    permissions: {}\n"), "{header}");
+    assert!(
+        header.contains("    env:\n      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}\n"),
+        "{header}"
+    );
+    assert!(!winget.contains("actions/checkout@"), "{winget}");
+}
+
+#[test]
+fn every_winget_step_is_guarded_by_the_token_and_a_missing_token_is_a_logged_skip() {
+    let winget = job(&workflow(), "winget");
+    let steps = steps(&winget);
+    let komac_steps: Vec<&String> = steps.iter().filter(|step| step.contains("komac")).collect();
+    assert!(komac_steps.len() >= 2, "{winget}");
+    for step in &komac_steps {
+        assert!(
+            step.contains("\n        if: env.WINGET_TOKEN != ''\n"),
+            "an unguarded Komac step: {step}"
+        );
+    }
+    let skips: Vec<&String> = steps
+        .iter()
+        .filter(|step| step.contains("\n        if: env.WINGET_TOKEN == ''\n"))
+        .collect();
+    assert_eq!(skips.len(), 1, "{winget}");
+    let skip = collapse_whitespace(skips[0]);
+    assert!(skip.contains("winget was skipped"), "{skip}");
+    assert!(!skip.contains("exit 1"), "{skip}");
+    for step in &steps {
+        assert!(
+            step.contains("if: env.WINGET_TOKEN != ''")
+                || step.contains("if: env.WINGET_TOKEN == ''"),
+            "an unguarded step: {step}"
+        );
+    }
+}
+
+#[test]
+fn komac_is_fetched_at_a_pinned_version_and_checked_against_a_pinned_sha256() {
+    let winget = job(&workflow(), "winget");
+    let fetch = steps(&winget)
+        .into_iter()
+        .find(|step| step.contains("KOMAC_SHA256"))
+        .expect("a step fetches Komac");
+    let version = fetch
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("KOMAC_VERSION: "))
+        .expect("KOMAC_VERSION is pinned");
+    assert!(
+        version.split('.').count() == 3
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+        "{version}"
+    );
+    let sha = fetch
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("KOMAC_SHA256: "))
+        .expect("KOMAC_SHA256 is pinned");
+    assert!(
+        sha.len() == 64 && sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+        "{sha}"
+    );
+    let flat = collapse_whitespace(&fetch);
+    for wanted in [
+        "archive=\"komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz\"",
+        "\"https://github.com/russellbanks/Komac/releases/download/v$KOMAC_VERSION/$archive\"",
+        "echo \"$KOMAC_SHA256 $folder/$archive\" | sha256sum -c -",
+    ] {
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+    }
+    let fetched = winget.find("sha256sum -c -").unwrap();
+    let run = winget.find("komac update").unwrap();
+    assert!(fetched < run);
+}
+
+#[test]
+fn komac_updates_the_package_with_the_release_asset_and_submits() {
+    let winget = job(&workflow(), "winget");
+    let submit = steps(&winget)
+        .into_iter()
+        .find(|step| step.contains("komac update"))
+        .expect("a step runs komac update");
+    assert!(
+        submit.contains("GITHUB_TOKEN: ${{ env.WINGET_TOKEN }}"),
+        "{submit}"
+    );
+    assert!(
+        submit.contains("VERSION: ${{ needs.build.outputs.version }}"),
+        "{submit}"
+    );
+    let flat = collapse_whitespace(&submit);
+    for wanted in [
+        "komac update Aeternus.Dongleless",
+        "--version \"$VERSION\"",
+        "--urls \"https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION/Dongleless-Setup-$VERSION.exe\"",
+        "--submit",
+    ] {
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+    }
+    assert!(!flat.contains("--token"), "{flat}");
 }
 
 #[test]

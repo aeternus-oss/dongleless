@@ -19,6 +19,8 @@ pub struct Texts {
     quit: String,
     update_available: String,
     update_restart: String,
+    welcome_title: String,
+    welcome: String,
 }
 
 impl Texts {
@@ -61,6 +63,8 @@ impl Texts {
             quit: message("quit"),
             update_available: message("update_available"),
             update_restart: message("update_restart"),
+            welcome_title: message("welcome_title"),
+            welcome: message("welcome"),
         }
     }
 
@@ -92,6 +96,16 @@ impl Texts {
     /// The menu line shown while the update downloads and installs.
     pub fn update_restart(&self) -> &str {
         &self.update_restart
+    }
+
+    /// The title of the message shown once after an interactive install.
+    pub fn welcome_title(&self) -> &str {
+        &self.welcome_title
+    }
+
+    /// Says where Dongleless runs and that Lovense Connect is next.
+    pub fn welcome(&self) -> &str {
+        &self.welcome
     }
 }
 

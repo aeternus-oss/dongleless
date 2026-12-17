@@ -6,3 +6,5 @@ error = 問題が発生しました。Lovense Connect を閉じ、数秒待っ�
 quit = 終了
 update_available = アップデートがあります: インストールして再起動
 update_restart = アップデート中です。Dongleless は自動で再起動します。
+welcome_title = Dongleless へようこそ
+welcome = Dongleless は時計の横で動作しています。Lovense Connect を開いてください。

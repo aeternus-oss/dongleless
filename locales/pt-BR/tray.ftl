@@ -6,3 +6,5 @@ error = Algo deu errado. Feche o Lovense Connect, espere alguns segundos e abra-
 quit = Sair
 update_available = Atualização disponível: instalar e reiniciar
 update_restart = Atualizando. O Dongleless reinicia sozinho.
+welcome_title = Boas-vindas ao Dongleless
+welcome = O Dongleless está em execução ao lado do relógio. Agora abra o Lovense Connect.

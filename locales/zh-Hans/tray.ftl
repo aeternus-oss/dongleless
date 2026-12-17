@@ -6,3 +6,5 @@ error = 出错了。请关闭 Lovense Connect，等待几秒钟后重新打开�
 quit = 退出
 update_available = 有可用更新：安装并重新启动
 update_restart = 正在更新。Dongleless 会自动重新启动。
+welcome_title = 欢迎使用 Dongleless
+welcome = Dongleless 正在时钟旁边运行。现在请打开 Lovense Connect。

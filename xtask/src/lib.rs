@@ -1,6 +1,7 @@
 //! Build tasks for Dongleless, run with `cargo xtask <task>`.
 
 pub mod recreate;
+pub mod sign;
 pub mod size;
 
 use std::path::{Path, PathBuf};

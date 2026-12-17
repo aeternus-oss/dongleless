@@ -214,7 +214,7 @@ fn job_check_names_prefer_the_name_over_the_id() {
 fn the_secret_scan_reads_the_full_history_on_every_push_and_pull_request() {
     let workflow = read(".github/workflows/secrets.yml");
     let flat = collapse_whitespace(&workflow);
-    assert!(flat.contains("on: push: pull_request:"));
+    assert!(flat.contains("on: push: branches: [main] pull_request:"));
     assert!(workflow.contains("fetch-depth: 0"));
     assert!(workflow.contains("gitleaks git"));
     assert!(workflow.contains("sha256sum -c"));

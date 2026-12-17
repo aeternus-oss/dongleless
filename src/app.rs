@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cdp::Debugger;
@@ -380,7 +380,7 @@ fn check_for_updates(
     poster: crate::win32::shell::Poster,
     notices: std::sync::mpsc::Sender<Notice>,
 ) -> Option<std::sync::mpsc::Sender<()>> {
-    use crate::update::{current_version, watch, Checker, GithubReleases, CHECK_INTERVAL};
+    use crate::update::{CHECK_INTERVAL, Checker, GithubReleases, current_version, watch};
 
     let Some(folder) = data_folder() else {
         log::info!("Updates are off: LOCALAPPDATA is not set");

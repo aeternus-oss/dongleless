@@ -5,9 +5,9 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use dongleless::update::{
-    is_allowed_url, next_hop, parse_latest_release, setup_name, signature_name, verify_setup,
-    watch, Checker, Hop, PublicKey, Release, ReleaseSource, Version, CHECK_INTERVAL,
-    LATEST_RELEASE_URL, MAX_REDIRECTS, PUBLIC_KEY, SETUP_ARGUMENTS,
+    CHECK_INTERVAL, Checker, Hop, LATEST_RELEASE_URL, MAX_REDIRECTS, PUBLIC_KEY, PublicKey,
+    Release, ReleaseSource, SETUP_ARGUMENTS, Version, is_allowed_url, next_hop,
+    parse_latest_release, setup_name, signature_name, verify_setup, watch,
 };
 
 fn version(text: &str) -> Version {
@@ -390,13 +390,15 @@ fn a_post_quantum_signature_like_the_release_keys_verifies_and_binds_the_version
 
     verify_setup(SETUP, &signature, &signer.verifier(), &version("0.6.0")).unwrap();
     assert!(verify_setup(SETUP, &signature, &signer.verifier(), &version("0.6.1")).is_err());
-    assert!(verify_setup(
-        b"MZ other",
-        &signature,
-        &signer.verifier(),
-        &version("0.6.0")
-    )
-    .is_err());
+    assert!(
+        verify_setup(
+            b"MZ other",
+            &signature,
+            &signer.verifier(),
+            &version("0.6.0")
+        )
+        .is_err()
+    );
 }
 
 #[test]

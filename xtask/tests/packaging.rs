@@ -6,9 +6,8 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 10] = [
+const PROGRAM_CRATES: [&str; 9] = [
     "fluent-bundle",
-    "fluent-langneg",
     "log",
     "minisign-verify",
     "semver",
@@ -98,9 +97,11 @@ fn removed_libraries_are_not_shipped_or_declared() {
 #[test]
 fn the_build_never_packs_with_upx() {
     assert!(!workflow().to_lowercase().contains("upx"));
-    assert!(!collapse_whitespace(&read("Cargo.toml"))
-        .to_lowercase()
-        .contains("upx"));
+    assert!(
+        !collapse_whitespace(&read("Cargo.toml"))
+            .to_lowercase()
+            .contains("upx")
+    );
 }
 
 fn readme_outside_upgrade_note(text: &str, heading: &str) -> String {
@@ -214,16 +215,81 @@ fn no_python_file_or_project_remains() {
 }
 
 #[test]
-fn fluent_langneg_is_0_14_2_in_the_manifest_and_the_notices() {
+fn fluent_langneg_is_not_a_direct_dependency() {
     let manifest = read("Cargo.toml");
     assert!(
-        manifest
-            .lines()
-            .any(|line| line.trim() == "fluent-langneg = \"0.14.2\""),
-        "Cargo.toml does not pin fluent-langneg 0.14.2"
+        !program_dependencies(&manifest).contains(&"fluent-langneg".to_owned()),
+        "Cargo.toml still declares fluent-langneg"
     );
     assert!(
-        read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
-        "THIRD_PARTY_NOTICES.md does not list fluent-langneg 0.14.2"
+        !read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
+        "THIRD_PARTY_NOTICES.md still lists fluent-langneg 0.14.2"
     );
+}
+
+#[test]
+fn the_toolchain_is_pinned_with_clippy_rustfmt_and_the_windows_target() {
+    let toolchain = read("rust-toolchain.toml");
+    let channel = toolchain
+        .lines()
+        .find_map(|line| line.strip_prefix("channel = "))
+        .expect("rust-toolchain.toml has no channel")
+        .trim_matches('"');
+    assert_eq!(
+        channel.split('.').count(),
+        3,
+        "{channel} is not an exact version"
+    );
+    for needed in ["\"clippy\"", "\"rustfmt\"", "\"x86_64-pc-windows-msvc\""] {
+        assert!(
+            toolchain.contains(needed),
+            "rust-toolchain.toml lacks {needed}"
+        );
+    }
+    let manifest = read("Cargo.toml");
+    assert!(manifest.contains(&format!("rust-version = \"{channel}\"")));
+}
+
+#[test]
+fn both_crates_use_edition_2024_and_the_workspace_lints() {
+    let workspace = collapse_whitespace(&read("Cargo.toml"));
+    assert!(workspace.contains("[workspace.package] edition = \"2024\""));
+    assert!(workspace.contains("unsafe_op_in_unsafe_fn = \"deny\""));
+    assert!(workspace.contains("undocumented_unsafe_blocks = \"deny\""));
+    for manifest in ["Cargo.toml", "xtask/Cargo.toml"] {
+        let text = collapse_whitespace(&read(manifest));
+        assert!(text.contains("edition.workspace = true"), "{manifest}");
+        assert!(text.contains("[lints] workspace = true"), "{manifest}");
+    }
+}
+
+#[test]
+fn local_python_and_setup_output_is_ignored() {
+    let ignored = read(".gitignore");
+    for pattern in [
+        "__pycache__/",
+        "*.pyc",
+        ".pytest_cache/",
+        ".ruff_cache/",
+        "dist/",
+        "/dongleless/",
+    ] {
+        assert!(
+            ignored.lines().any(|line| line.trim() == pattern),
+            ".gitignore lacks {pattern}"
+        );
+    }
+}
+
+#[test]
+fn the_recreate_tool_and_the_registry_writer_are_gone() {
+    for path in [
+        "xtask/src/recreate.rs",
+        "xtask/tests/recreate.rs",
+        "docs/recreate.md",
+        "src/win32/registry.rs",
+    ] {
+        assert!(!support::root().join(path).exists(), "{path} still exists");
+    }
+    assert!(!read("Cargo.toml").contains("Win32_System_Registry"));
 }

@@ -1,8 +1,8 @@
 use dongleless::connect::State;
 use dongleless::texts::Texts;
 use dongleless::tray::{
-    circle_icon, color, Action, Choice, Event, Menu, Request, Shell, Tray, UpdateItem,
-    ICO_HEADER_BYTES,
+    Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, circle_icon,
+    color,
 };
 
 const AMBER: [u8; 3] = [0xe0, 0xa1, 0x00];

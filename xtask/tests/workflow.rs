@@ -86,9 +86,11 @@ fn ci_fetches_a_hash_checked_inno_setup_and_builds_the_setup_with_the_release_ve
 #[test]
 fn workflow_builds_on_pull_requests_and_releases_tags() {
     let workflow = workflow();
-    assert!(workflow
-        .lines()
-        .any(|line| line.starts_with("  pull_request:")));
+    assert!(
+        workflow
+            .lines()
+            .any(|line| line.starts_with("  pull_request:"))
+    );
     assert!(collapse_whitespace(&workflow).contains("tags: - \"v*\""));
     assert!(workflow.contains("runs-on: windows-"));
     assert!(workflow.contains("installer/dongleless.iss"));
@@ -581,9 +583,11 @@ fn build_summary_has_a_sizes_section() {
 
 #[test]
 fn workflows_are_linted_by_zizmor() {
-    assert!(all_workflows()
-        .values()
-        .any(|workflow| workflow.contains("zizmorcore/zizmor-action@")));
+    assert!(
+        all_workflows()
+            .values()
+            .any(|workflow| workflow.contains("zizmorcore/zizmor-action@"))
+    );
 }
 
 #[test]

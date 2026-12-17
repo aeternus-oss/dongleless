@@ -19,8 +19,6 @@ pub const COMMAND_LINE_START_BYTES: usize = 1024;
 pub const COMMAND_LINE_LIMIT_BYTES: usize = 1 << 20;
 
 #[cfg(windows)]
-pub mod registry;
-#[cfg(windows)]
 pub mod shell;
 
 /// An opaque kernel handle value.
@@ -221,7 +219,7 @@ pub fn launch_detached(exe: &Path, arguments: &[String], directory: &Path) -> io
 }
 
 #[cfg(windows)]
-pub use system::{system_processes, SystemKernel};
+pub use system::{SystemKernel, system_processes};
 
 #[cfg(windows)]
 mod system {
@@ -230,15 +228,15 @@ mod system {
         NtQueryInformationProcess, ProcessCommandLineInformation,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
+        CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-        PROCESS_NAME_WIN32,
+        OpenProcess, PROCESS_NAME_WIN32, QueryFullProcessImageNameW, TerminateProcess,
+        WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 

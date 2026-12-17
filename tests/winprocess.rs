@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use dongleless::win32::{
-    CommandLineQuery, Handle, Kernel, ProcessInfo, ProcessSystem, WindowsProcessApi,
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CommandLineQuery, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, Handle,
+    Kernel, ProcessInfo, ProcessSystem, WAIT_OBJECT_0, WAIT_TIMEOUT, WindowsProcessApi,
 };
 
 enum Opened {

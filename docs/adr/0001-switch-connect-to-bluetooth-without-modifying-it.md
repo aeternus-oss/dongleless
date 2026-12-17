@@ -8,4 +8,4 @@ Connect 1.9.11's Bluetooth mode is incomplete on Windows: a toy card's switch st
 
 - Connect's files and shortcuts stay untouched.
 - While Connect runs, the debugging port (127.0.0.1 only) lets another local program control it.
-- The com0com virtual port driver is required, and a Connect update can break the runtime switch.
+- The com0com virtual port driver was required (no longer: see ADR 0003), and a Connect update can break the runtime switch.

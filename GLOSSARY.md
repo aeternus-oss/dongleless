@@ -4,16 +4,16 @@
 
 **Dongle**: Lovense's USB adapter that Connect talks to over a serial port.
 
-**Probe**: the program that stands in for the dongle on a virtual port, records what Connect sends and answers only enough to keep it talking.
-
 **Dongleless**: the program a user installs so Connect drives toys over the PC's own Bluetooth without a dongle.
 
-**Fake dongle**: the part of Dongleless that stands in for the dongle, only so that Connect unlocks.
+**Fake dongle**: the identity Dongleless gives Connect in memory so it behaves as if a dongle were plugged in, with no device and no driver.
 
 **Toy**: a Lovense device reached over Bluetooth.
 
-**Connect inspection**: the read-only report on how Connect is built and where it opens the dongle port. It is not the Probe.
+**Unlock**: the changes Dongleless makes in Connect's memory so Connect drives toys over the PC's Bluetooth: Bluetooth mode, the fake dongle and hiding the dongle check.
 
-**Driver policy**: Windows' trust rule for kernel drivers. When it is enforced, the virtual port driver is blocked.
+**Cam Extension**: the Lovense browser extension that shows the toy status and talks to Connect's local API.
+
+**Connect inspection**: the read-only report on how Connect is built and where it opens the dongle port.
 
 **Locale**: one language of Dongleless's texts.

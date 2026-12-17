@@ -386,6 +386,8 @@ fn komac_submits_the_manifests_made_from_the_templates() {
         "\"$release/SHA256SUMS\"",
         "bash .github/winget-manifest.sh \"$VERSION\" \"$RUNNER_TEMP/SHA256SUMS\" \"$RUNNER_TEMP/manifests\"",
         "komac submit \"$RUNNER_TEMP/manifests\" --yes",
+        "set -o pipefail",
+        "grep -q \"No valid packages\"",
     ] {
         assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
     }

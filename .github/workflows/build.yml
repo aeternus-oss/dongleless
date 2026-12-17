@@ -370,4 +370,10 @@ jobs:
           release="https://github.com/aeternus-oss/dongleless/releases/download/v$VERSION"
           curl --fail --silent --show-error --location --output "$RUNNER_TEMP/SHA256SUMS" "$release/SHA256SUMS"
           bash .github/winget-manifest.sh "$VERSION" "$RUNNER_TEMP/SHA256SUMS" "$RUNNER_TEMP/manifests"
-          komac submit "$RUNNER_TEMP/manifests" --yes
+          # Komac exits 0 when it drops every manifest it cannot parse.
+          set -o pipefail
+          komac submit "$RUNNER_TEMP/manifests" --yes 2>&1 | tee "$RUNNER_TEMP/komac.log"
+          if grep -q "No valid packages" "$RUNNER_TEMP/komac.log"; then
+            echo "::error::komac found no valid manifests"
+            exit 1
+          fi

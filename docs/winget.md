@@ -1,6 +1,6 @@
 # Publishing to winget
 
-Dongleless is published to [winget](https://learn.microsoft.com/windows/package-manager/) as `Aeternus.Dongleless` with [Komac](https://github.com/russellbanks/Komac). On each `v*` tag, the `winget` job of `.github/workflows/build.yml` runs after the GitHub Release and opens a pull request to `microsoft/winget-pkgs` with `komac update`. It does so only when the repository secret `WINGET_TOKEN` exists; without it, the job logs that winget was skipped and succeeds.
+Dongleless is published to [winget](https://learn.microsoft.com/windows/package-manager/) as `Aeternus.Dongleless` with [Komac](https://github.com/russellbanks/Komac). On each `v*` tag, the `winget` job of `.github/workflows/build.yml` runs after the GitHub Release and opens a pull request to `microsoft/winget-pkgs` with `komac submit`, from the templates in `winget/`. It does so only when the repository secret `WINGET_TOKEN` exists; without it, the job logs that winget was skipped and succeeds.
 
 Komac 2.17.2 cannot read a setup built with Inno Setup 7.1 (`komac new` and `komac update` stop with "newer than the maximum supported version"), so nothing here analyses the setup. `.github/winget-manifest.sh` fills the templates of `winget/` (version, installer and `locale.en-US` files; winget-pkgs no longer accepts singleton manifests) with a release's version and checksum, and `komac submit` sends them. The release workflow does that on each tag; the first submission is run by hand, in the steps below.
 

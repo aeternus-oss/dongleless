@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use dongleless::connect::State;
 use dongleless::texts::Texts;
 use dongleless::tray::{
-    Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, circle_icon,
-    color,
+    Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, color,
+    icon_event, state_icon,
 };
 
 const AMBER: [u8; 3] = [0xe0, 0xa1, 0x00];
@@ -21,9 +23,31 @@ fn pixel(icon: &[u8], x: usize, y: usize, size: usize) -> [u8; 4] {
     icon[offset..offset + 4].try_into().unwrap()
 }
 
+/// A point of the circle that no glyph reaches, as red, green and blue.
+fn background(icon: &[u8], size: usize) -> [u8; 3] {
+    let [blue, green, red, _] = pixel(icon, size / 2, size / 8, size);
+    [red, green, blue]
+}
+
+/// Which pixels of the icon are white: the shape of its glyph.
+fn glyph(state: State, size: u32) -> Vec<bool> {
+    let icon = state_icon(state, size);
+    let size = size as usize;
+    (0..size * size)
+        .map(|at| pixel(&icon, at % size, at / size, size) == [0xff; 4])
+        .collect()
+}
+
+const STATES: [State; 4] = [
+    State::Ready,
+    State::Waiting,
+    State::NotInstalled,
+    State::Error,
+];
+
 #[test]
-fn a_circle_icon_is_a_32_bit_ico_with_a_transparent_corner() {
-    let icon = circle_icon(GREEN, 32);
+fn an_icon_is_a_32_bit_ico_with_a_transparent_corner() {
+    let icon = state_icon(State::Ready, 32);
 
     assert_eq!([0, 2, 4].map(|at| number(&icon, at, 2)), [0, 1, 1]);
     assert_eq!(icon[6..8], [32, 32]);
@@ -33,16 +57,8 @@ fn a_circle_icon_is_a_32_bit_ico_with_a_transparent_corner() {
     assert_eq!(number(&icon, 18, 4), 22);
     assert_eq!(icon.len(), 22 + 40 + 32 * 32 * 4 + 32 * 4);
     assert_eq!([22, 26, 30].map(|at| number(&icon, at, 4)), [40, 32, 64]);
-    assert_eq!(pixel(&icon, 16, 16, 32), [0x44, 0x9e, 0x2e, 0xff]);
+    assert_eq!(background(&icon, 32), GREEN);
     assert_eq!(pixel(&icon, 0, 0, 32), [0; 4]);
-}
-
-#[test]
-fn a_circle_icon_takes_another_size() {
-    let icon = circle_icon([0xc6, 0x28, 0x28], 16);
-
-    assert_eq!(icon[6..8], [16, 16]);
-    assert_eq!(pixel(&icon, 8, 8, 16), [0x28, 0x28, 0xc6, 0xff]);
 }
 
 #[test]
@@ -53,9 +69,33 @@ fn each_state_has_its_colour() {
     assert_eq!(color(State::Error), [0xc6, 0x28, 0x28]);
 }
 
+#[test]
+fn each_state_differs_by_its_glyph_at_every_small_icon_size() {
+    for size in [16, 20, 24, 32, 48] {
+        let glyphs = STATES.map(|state| glyph(state, size));
+        for (at, shown) in glyphs.iter().enumerate() {
+            assert!(shown.contains(&true), "no glyph at {size}");
+            assert!(!glyphs[at + 1..].contains(shown), "same glyph at {size}");
+        }
+    }
+}
+
+#[test]
+fn left_click_right_click_and_keyboard_open_the_menu() {
+    // NIN_SELECT, NIN_KEYSELECT and WM_CONTEXTMENU, as notify-icon version 4 sends them.
+    for notification in [0x400, 0x401, 0x7b] {
+        assert_eq!(icon_event(notification), Some(Event::MenuRequested));
+    }
+    // Button messages arrive too; acting on them would open the menu twice.
+    for notification in [0x200, 0x201, 0x202, 0x204, 0x205] {
+        assert_eq!(icon_event(notification), None);
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Call {
     Notify(Action, String, [u8; 3]),
+    Retry(Option<u64>),
     Remove,
     Menu(String, Option<(String, bool)>, String),
 }
@@ -65,16 +105,38 @@ struct FakeShell {
     calls: Vec<Call>,
     picks: Option<Choice>,
     refuses: bool,
+    refused: Vec<Action>,
+    sizes: Vec<u32>,
+    size: Option<u32>,
+    retries: bool,
 }
 
 impl Shell for FakeShell {
-    fn notify(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
-        // The colour of the middle pixel tells which circle is shown.
-        let middle = 40 + (16 * 32 + 16) * 4;
-        let shown = [image[middle + 2], image[middle + 1], image[middle]];
+    fn icon_size(&mut self) -> u32 {
+        self.size.unwrap_or(32)
+    }
+
+    fn show(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
+        // The image is an icon file without its header: the width is at offset 4.
+        let size = image[4];
+        self.sizes.push(u32::from(size));
+        let size = usize::from(size);
+        let at = 40 + ((size - 1 - size / 8) * size + size / 2) * 4;
+        let shown = [image[at + 2], image[at + 1], image[at]];
         self.calls
             .push(Call::Notify(action, tooltip.to_owned(), shown));
-        !self.refuses
+        !self.refuses && !self.refused.contains(&action)
+    }
+
+    fn retry_after(&mut self, delay: Option<Duration>) {
+        if self.retries {
+            self.calls
+                .push(Call::Retry(delay.map(|delay| delay.as_secs())));
+        }
+    }
+
+    fn notify(&mut self, _title: &str, _body: &str) -> bool {
+        true
     }
 
     fn remove(&mut self) {
@@ -277,6 +339,105 @@ fn finding_the_update_again_while_it_runs_keeps_it_running() {
     tray.offer_update();
 
     assert_eq!(tray.handle(Event::MenuRequested, &mut shell), None);
+}
+
+fn retrying() -> FakeShell {
+    FakeShell {
+        retries: true,
+        refuses: true,
+        ..FakeShell::default()
+    }
+}
+
+#[test]
+fn a_failed_add_is_retried_with_backoff_until_the_icon_shows_the_current_state() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = retrying();
+
+    tray.handle(Event::IconMissing, &mut shell);
+    for _ in 0..7 {
+        tray.handle(Event::Retry, &mut shell);
+    }
+    let delays: Vec<_> = shell
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Retry(delay) => *delay,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+
+    tray.set_state(State::Ready);
+    shell.refuses = false;
+    shell.calls.clear();
+    tray.handle(Event::Retry, &mut shell);
+    tray.handle(Event::Retry, &mut shell);
+
+    assert_eq!(
+        shell.calls,
+        [notified(Action::Add, "en", State::Ready), Call::Retry(None)]
+    );
+}
+
+#[test]
+fn a_change_of_state_adds_an_icon_that_is_still_missing() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell {
+        refuses: true,
+        ..FakeShell::default()
+    };
+    tray.handle(Event::IconMissing, &mut shell);
+    shell.refuses = false;
+    shell.calls.clear();
+    tray.set_state(State::Ready);
+
+    tray.handle(Event::Refresh, &mut shell);
+
+    assert_eq!(shell.calls, [notified(Action::Add, "en", State::Ready)]);
+}
+
+#[test]
+fn a_failed_modify_adds_the_icon_again() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+    tray.handle(Event::IconMissing, &mut shell);
+    shell.refused = vec![Action::Modify];
+    shell.calls.clear();
+    tray.set_state(State::Error);
+
+    tray.handle(Event::Refresh, &mut shell);
+
+    assert_eq!(
+        shell.calls,
+        [
+            notified(Action::Modify, "en", State::Error),
+            notified(Action::Add, "en", State::Error),
+        ]
+    );
+}
+
+#[test]
+fn the_icon_is_drawn_at_the_small_icon_size_of_the_moment() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell {
+        size: Some(16),
+        ..FakeShell::default()
+    };
+    tray.handle(Event::IconMissing, &mut shell);
+    shell.size = Some(24);
+    tray.handle(Event::Refresh, &mut shell);
+
+    assert_eq!(shell.sizes, [16, 24]);
+}
+
+#[test]
+fn a_second_launch_asks_nothing_of_the_tray() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+
+    assert_eq!(tray.handle(Event::SecondLaunch, &mut shell), None);
+    assert_eq!(shell.calls, []);
 }
 
 #[cfg(windows)]

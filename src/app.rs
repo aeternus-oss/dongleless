@@ -478,6 +478,9 @@ pub fn run(texts: &Texts, welcome: bool) -> i32 {
             crate::win32::shell::windows_build(),
         )
     );
+    if let Err(error) = crate::win32::set_efficiency_mode() {
+        log::warn!("Could not turn on efficiency mode: {error}");
+    }
     match run_tray(texts, welcome) {
         Ok(()) => 0,
         Err(error) => {

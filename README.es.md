@@ -158,7 +158,7 @@ Las pruebas usan simulaciones, así que también se ejecutan en Linux; las prueb
 cargo test --workspace
 cargo clippy --workspace -- -D warnings
 cargo fmt --check
-cargo audit
+cargo deny check
 ```
 
 Las tareas de compilación están en el crate `xtask`, como `cargo run -p xtask -- size-gate <archivo>`. `THIRD_PARTY_NOTICES.md` lo genera [cargo-about](https://github.com/EmbarkStudios/cargo-about) a partir de `about.toml` y `about.hbs`; después de cambiar una dependencia, regéneralo y confírmalo, porque la compilación falla mientras esté desactualizado:

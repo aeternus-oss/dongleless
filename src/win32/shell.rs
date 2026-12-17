@@ -13,15 +13,15 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos,
+    GetMessageW, GetWindowLongPtrW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
     TranslateMessage, UnregisterClassW, GWLP_USERDATA, HICON, MF_GRAYED, MF_STRING, MSG,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_DESTROY, WM_NULL,
     WM_RBUTTONUP, WNDCLASSEXW,
 };
 
-use crate::tray::{Action, Event, Shell, ICON_SIZE};
+use crate::tray::{Action, Choice, Event, Menu, Shell, UpdateItem, ICON_SIZE};
 
 const CLASS_NAME: &str = "Dongleless.Tray";
 /// What the notification area sends for mouse events over the icon.
@@ -30,6 +30,7 @@ const REFRESH_MESSAGE: u32 = WM_APP + 1;
 const STOP_MESSAGE: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const QUIT_ITEM: usize = 1;
+const UPDATE_ITEM: usize = 2;
 const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 
 pub type Handler<'a> = dyn Fn(Event, &mut dyn Shell) + 'a;
@@ -87,6 +88,20 @@ pub fn create_mutex(name: &str) -> (bool, u32) {
     // SAFETY: GetLastError only reads the calling thread's last-error value.
     let error = unsafe { GetLastError() };
     (!handle.is_null(), error)
+}
+
+/// Asks a running tray of this user to quit, as Quit in its menu would, and does not wait.
+pub fn close_tray() {
+    let class_name = wide(CLASS_NAME);
+    // SAFETY: the class name is NUL-terminated and a null title matches any window.
+    let window = unsafe { FindWindowW(class_name.as_ptr(), std::ptr::null()) };
+    if window.is_null() {
+        return;
+    }
+    // SAFETY: posting takes plain values and fails harmlessly once the window is gone.
+    if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
+        log::warn!("{}", failure("Cannot ask the tray to quit"));
+    }
 }
 
 /// Sends requests to the tray window from any thread.
@@ -358,14 +373,18 @@ impl Shell for WindowShell<'_> {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &self.icon_data()) };
     }
 
-    fn pick_quit(&mut self, status: &str, quit: &str) -> bool {
+    fn pick(&mut self, menu_texts: &Menu<'_>) -> Option<Choice> {
         // SAFETY: CreatePopupMenu takes nothing and returns a menu we own, or null.
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
             log::error!("{}", failure("Cannot create the tray menu"));
-            return false;
+            return None;
         }
-        let (status, quit) = (wide(status), wide(quit));
+        let (status, quit) = (wide(menu_texts.status), wide(menu_texts.quit));
+        let update = menu_texts.update.map(|item| match item {
+            UpdateItem::Offered(text) => (wide(text), MF_STRING),
+            UpdateItem::Running(text) => (wide(text), MF_STRING | MF_GRAYED),
+        });
         let mut cursor = Default::default();
         // Without the foreground and the empty message the menu does not close when
         // clicking away.
@@ -373,6 +392,9 @@ impl Shell for WindowShell<'_> {
         // `cursor` is a writable POINT. The menu is destroyed once.
         let chosen = unsafe {
             AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status.as_ptr());
+            if let Some((text, flags)) = &update {
+                AppendMenuW(menu, *flags, UPDATE_ITEM, text.as_ptr());
+            }
             AppendMenuW(menu, MF_STRING, QUIT_ITEM, quit.as_ptr());
             GetCursorPos(&mut cursor);
             SetForegroundWindow(self.window);
@@ -390,6 +412,10 @@ impl Shell for WindowShell<'_> {
             DestroyMenu(menu);
             chosen
         };
-        usize::try_from(chosen) == Ok(QUIT_ITEM)
+        match usize::try_from(chosen) {
+            Ok(QUIT_ITEM) => Some(Choice::Quit),
+            Ok(UPDATE_ITEM) => Some(Choice::Update),
+            _ => None,
+        }
     }
 }

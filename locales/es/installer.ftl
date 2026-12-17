@@ -1,2 +1,0 @@
-PortSetupFailed = Dongleless no pudo crear sus puertos virtuales (código { $code }).\n\nReinicie el equipo y ejecute este instalador otra vez. Si sigue fallando, informe el problema y adjunte este archivo:\n{ $log }
-OldDriverRemovalFailed = Dongleless no pudo quitar el controlador com0com que instaló una versión anterior (código { $code }). Dongleless ya no lo necesita y la instalación continúa.\n\nAl desinstalar Dongleless se vuelve a intentar. Para informar el problema, adjunte este archivo:\n{ $log }

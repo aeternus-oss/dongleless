@@ -12,4 +12,4 @@ Only the latest release gets security fixes.
 
 ## Scope
 
-Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1. Reports about the debugging port it opens, the installer, the release workflow or the published files are in scope. Problems in Lovense Connect itself belong to Lovense.
+Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates. Reports about the debugging port it opens, the installer, the release workflow or the published files are in scope. Problems in Lovense Connect itself belong to Lovense.

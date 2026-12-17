@@ -1,6 +1,5 @@
 //! Build tasks for Dongleless, run with `cargo xtask <task>`.
 
-pub mod messages;
 pub mod recreate;
 pub mod size;
 

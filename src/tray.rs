@@ -1,4 +1,5 @@
-//! The notification area icon with its menu holding a status line and Quit.
+//! The notification area icon with its menu holding a status line, the update once one is
+//! found, and Quit.
 //!
 //! [`Tray`] decides what Windows should show and runs on any [`Shell`], so tests drive it
 //! with a fake. The real shell and its window live in `win32::shell`.
@@ -32,19 +33,59 @@ pub enum Action {
     Modify,
 }
 
+/// The update line of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateItem<'a> {
+    /// An entry that installs the update when picked.
+    Offered(&'a str),
+    /// A disabled line while the update downloads and installs.
+    Running(&'a str),
+}
+
+/// What the menu shows: a disabled status line, the update line when there is one, and Quit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Menu<'a> {
+    pub status: &'a str,
+    pub update: Option<UpdateItem<'a>>,
+    pub quit: &'a str,
+}
+
+/// The menu entry the user picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Update,
+    Quit,
+}
+
+/// What the user asked the program to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// Download the update, install it and restart.
+    Update,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Update {
+    None,
+    Offered,
+    Running,
+}
+
 /// The notification area operations of one window.
 pub trait Shell {
     /// Shows `image`, the bitmap of an icon file, and `tooltip`; `false` when Windows refuses.
     fn notify(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool;
     fn remove(&mut self);
-    /// Opens the menu with a disabled `status` line and `quit`; `true` when Quit is picked.
-    fn pick_quit(&mut self, status: &str, quit: &str) -> bool;
+    /// Opens `menu` and returns the entry picked, if any.
+    fn pick(&mut self, menu: &Menu<'_>) -> Option<Choice>;
 }
 
 /// Methods take `&self` because the open menu keeps delivering events.
 pub struct Tray {
     texts: Texts,
     state: Cell<State>,
+    update: Cell<Update>,
 }
 
 impl Tray {
@@ -52,6 +93,7 @@ impl Tray {
         Self {
             texts,
             state: Cell::new(State::Waiting),
+            update: Cell::new(Update::None),
         }
     }
 
@@ -60,19 +102,49 @@ impl Tray {
         self.state.set(state);
     }
 
-    /// Reacts to `event` and returns `true` when the user asked to quit.
-    pub fn handle(&self, event: Event, shell: &mut dyn Shell) -> bool {
+    /// Adds the update entry to the menu, unless the update is already running.
+    pub fn offer_update(&self) {
+        if self.update.get() != Update::Running {
+            self.update.set(Update::Offered);
+        }
+    }
+
+    /// Offers the update again after it could not run.
+    pub fn update_failed(&self) {
+        self.update.set(Update::Offered);
+    }
+
+    /// Reacts to `event` and returns what the user asked for, if anything.
+    pub fn handle(&self, event: Event, shell: &mut dyn Shell) -> Option<Request> {
         match event {
             Event::IconMissing => self.show(Action::Add, shell),
             Event::Refresh => self.show(Action::Modify, shell),
-            Event::MenuRequested => {
-                let status = self.texts.state_text(self.state.get());
-                return shell.pick_quit(status, self.texts.quit());
-            }
-            Event::CloseRequested => return true,
+            Event::MenuRequested => return self.open_menu(shell),
+            Event::CloseRequested => return Some(Request::Quit),
             Event::Destroyed => shell.remove(),
         }
-        false
+        None
+    }
+
+    fn open_menu(&self, shell: &mut dyn Shell) -> Option<Request> {
+        let update = match self.update.get() {
+            Update::None => None,
+            Update::Offered => Some(UpdateItem::Offered(self.texts.update_available())),
+            Update::Running => Some(UpdateItem::Running(self.texts.update_restart())),
+        };
+        let menu = Menu {
+            status: self.texts.state_text(self.state.get()),
+            update,
+            quit: self.texts.quit(),
+        };
+        match shell.pick(&menu)? {
+            Choice::Quit => Some(Request::Quit),
+            Choice::Update if self.update.get() == Update::Offered => {
+                self.update.set(Update::Running);
+                Some(Request::Update)
+            }
+            Choice::Update => None,
+        }
     }
 
     fn show(&self, action: Action, shell: &mut dyn Shell) {

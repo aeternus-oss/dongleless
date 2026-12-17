@@ -6,13 +6,15 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 7] = [
+const PROGRAM_CRATES: [&str; 9] = [
     "fluent-bundle",
     "fluent-langneg",
     "log",
+    "semver",
     "serde_json",
     "tungstenite",
     "unic-langid",
+    "velopack",
     "windows-sys",
 ];
 
@@ -55,13 +57,13 @@ fn program_dependencies_skip_development_crates_and_nested_lines() {
 }
 
 #[test]
-fn the_version_is_0_4_0() {
+fn the_version_is_0_5_0() {
     let manifest = read("Cargo.toml");
     let package = manifest
         .split("\n[")
         .find(|section| section.starts_with("[package]") || section.starts_with("package]"))
         .expect("Cargo.toml has a [package] table");
-    assert!(package.lines().any(|line| line == "version = \"0.4.0\""));
+    assert!(package.lines().any(|line| line == "version = \"0.5.0\""));
 }
 
 #[test]
@@ -123,6 +125,56 @@ fn readmes_mention_com0com_only_in_the_upgrade_note_and_name_inspect_connect() {
         );
         assert!(text.contains("inspect-connect"), "{name}");
     }
+}
+
+#[test]
+fn readmes_tell_users_of_0_4_or_earlier_to_uninstall_it_first() {
+    for (name, heading, uninstall) in [
+        (
+            "README.md",
+            "Upgrading from 0.4 or earlier",
+            "Uninstall the old version once",
+        ),
+        (
+            "README.es.md",
+            "Actualizar desde 0.4 o anterior",
+            "Desinstala la versión antigua una vez",
+        ),
+    ] {
+        let text = read(name);
+        let (_, note) = text
+            .split_once(&format!("### {heading}\n"))
+            .unwrap_or_else(|| panic!("{name} has no {heading} note"));
+        let note = note.split("\n#").next().unwrap();
+        assert!(note.contains(uninstall), "{name}");
+        assert!(note.contains("C:\\Program Files\\Dongleless"), "{name}");
+    }
+}
+
+#[test]
+fn readmes_describe_the_velopack_setup_and_no_inno_installer() {
+    for name in ["README.md", "README.es.md"] {
+        let text = read(name);
+        assert!(text.contains("Dongleless-win-Setup.exe"), "{name}");
+        assert!(text.contains("%LOCALAPPDATA%\\Dongleless"), "{name}");
+        let lowered = text.to_lowercase();
+        for stale in [
+            "inno",
+            "installer/",
+            "xtask -- messages",
+            "dongleless-setup-",
+        ] {
+            assert!(!lowered.contains(stale), "{name}: {stale}");
+        }
+    }
+}
+
+#[test]
+fn readmes_open_by_linking_each_other() {
+    let english = read("README.md");
+    let spanish = read("README.es.md");
+    assert!(english.lines().next().unwrap().contains("(README.es.md)"));
+    assert!(spanish.lines().next().unwrap().contains("(README.md)"));
 }
 
 fn python_files(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {

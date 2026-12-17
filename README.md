@@ -21,21 +21,25 @@ Dongleless never changes Lovense's files or shortcuts, and never sends commands 
 - Windows 10 or 11, 64-bit (x64). Windows on Arm is not supported.
 - Bluetooth on the PC, turned on.
 - [Lovense Connect](https://www.lovense.com/) for Windows, installed for your user.
-- An administrator account, once, to install.
 
 ## Install
 
-1. Download `Dongleless-Setup-<version>.exe` and `SHA256SUMS` from the [Releases](../../releases) page, and [check the download](#check-the-download).
-2. Open the installer. Windows asks for administrator permission: choose **Yes**.
-3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The installer is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page.
-4. Follow the installer. It installs Dongleless, which starts by itself each time you sign in to Windows. It installs no driver.
-5. At the end, leave **Launch Dongleless** checked and choose **Finish**.
+1. Download `Dongleless-win-Setup.exe` and `SHA256SUMS` from the [Releases](../../releases) page, and [check the download](#check-the-download).
+2. Open the setup. It installs Dongleless for your user only, in `%LOCALAPPDATA%\Dongleless`, so Windows does not ask for administrator permission.
+3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The setup is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page.
+4. The setup needs no answers: it installs Dongleless, adds **Dongleless** to the Start menu and starts the icon. Dongleless then starts by itself each time you sign in to Windows. It installs no driver.
 
-Run the installer again at any time to repair Dongleless. Running it twice changes nothing that is already in place.
+### Updates
+
+Dongleless checks this repository's [Releases](../../releases) when it starts and every 6 hours. When a newer version exists, right-click the icon: the menu shows **Update available: install it and restart**. Nothing is downloaded until you choose it. Then Dongleless downloads the update, closes Lovense Connect, installs the update and starts again. If the check fails, for example without internet, nothing changes and it tries again later.
+
+### Upgrading from 0.4 or earlier
+
+Dongleless 0.4 and earlier used another installer, which put the program in `C:\Program Files\Dongleless` and started it for every user at sign-in. This version cannot replace it. Uninstall the old version once, in **Settings > Apps > Installed apps**, before you install this one. Otherwise two copies of Dongleless start each time you sign in.
 
 ### Upgrading from 0.2
 
-Dongleless 0.2 installed the com0com virtual serial port driver and a pair of virtual ports. Installing this version over it removes that driver and the port pair, but only if the Dongleless installer put them there; a com0com you installed yourself stays as it was. If the removal fails, the installer warns you and goes on, and Dongleless works anyway.
+Dongleless 0.2 installed the com0com virtual serial port driver and a pair of virtual ports. Dongleless 0.4 removes them when it is installed over 0.2, but only if the Dongleless installer put them there; a com0com you installed yourself stays as it was. If you still have 0.2, install 0.4 over it first, then uninstall 0.4 and install this version. Dongleless works without the driver either way.
 
 ## Use
 
@@ -64,17 +68,17 @@ The Lovense Cam Extension for the browser asks Connect, through Connect's local 
 
 Dongleless speaks English, Spanish, Brazilian Portuguese, Russian, French, German, Japanese, Italian, Polish, Korean, Simplified Chinese and Romanian. English and Spanish are written by hand; the others are machine-translated, and corrections are welcome.
 
-- **The icon** follows your Windows display languages, in the order Windows lists them: first the exact language (`pt-BR`), then the base language (`pt`), then another variant of the same language (Portuguese from Portugal gets Brazilian Portuguese). Chinese from China or Singapore, or any Simplified Chinese, gets Simplified Chinese; other Chinese variants are skipped. If nothing matches, it uses English. A sentence missing from a translation is shown in English.
-- **The installer** uses the same languages, except Romanian, which Inno Setup does not translate officially: on a Romanian Windows it runs in English. If none of its languages matches your Windows display language, it asks which one to use. When you run it again, it keeps the language you chose the first time.
+The icon follows your Windows display languages, in the order Windows lists them: first the exact language (`pt-BR`), then the base language (`pt`), then another variant of the same language (Portuguese from Portugal gets Brazilian Portuguese). Chinese from China or Singapore, or any Simplified Chinese, gets Simplified Chinese; other Chinese variants are skipped. If nothing matches, it uses English. A sentence missing from a translation is shown in English.
+The setup shows no questions, and its error messages are in English only.
 
 If something fails, the log is in `%LOCALAPPDATA%\Dongleless\dongleless.log`. Attach it when you report a problem.
 
 ## Commands
 
-Dongleless installs to `C:\Program Files\Dongleless`. Besides starting the icon, `Dongleless.exe` takes these commands. It is a windowed program, so from PowerShell run it with `Start-Process -Wait` to see its exit code:
+Dongleless installs to `%LOCALAPPDATA%\Dongleless`, with the program itself in its `current` folder. Besides starting the icon, `Dongleless.exe` takes these commands. It is a windowed program, so from PowerShell run it with `Start-Process -Wait` to see its exit code:
 
 ```powershell
-(Start-Process "$env:ProgramFiles\Dongleless\Dongleless.exe" -ArgumentList "inspect-connect" -Wait -PassThru).ExitCode
+(Start-Process "$env:LOCALAPPDATA\Dongleless\current\Dongleless.exe" -ArgumentList "inspect-connect" -Wait -PassThru).ExitCode
 ```
 
 | Command | What it does |
@@ -83,26 +87,26 @@ Dongleless installs to `C:\Program Files\Dongleless`. Besides starting the icon,
 
 ## Check the download
 
-Each release lists `SHA256SUMS`, the SHA-256 checksums of the installer and of `dongleless-<version>.spdx.json`, the SPDX software bill of materials of the source tree and its locked Rust crates. Always check the installer against it before you run it. In PowerShell, in the folder where you saved both files:
+Each release lists `SHA256SUMS`, the SHA-256 checksums of the setup, of the update packages and of `dongleless-<version>.spdx.json`, the SPDX software bill of materials of the source tree and its locked Rust crates. Always check the setup against it before you run it. In PowerShell, in the folder where you saved both files:
 
 ```powershell
-(Get-FileHash .\Dongleless-Setup-<version>.exe -Algorithm SHA256).Hash
+(Get-FileHash .\Dongleless-win-Setup.exe -Algorithm SHA256).Hash
 Get-Content .\SHA256SUMS
 ```
 
 The two hashes must be the same (letter case does not matter). On Linux or macOS, `sha256sum -c SHA256SUMS --ignore-missing` checks it for you.
 
-Releases built while this repository is public also have a build provenance attestation, which proves the installer was built by this repository's workflow. GitHub offers attestations to private repositories only on Enterprise Cloud, so releases built while the repository was private have none; for those, `SHA256SUMS` is the only check. When a release has one, check it with the [GitHub CLI](https://cli.github.com/):
+Releases built while this repository is public also have a build provenance attestation, which proves the setup was built by this repository's workflow. GitHub offers attestations to private repositories only on Enterprise Cloud, so releases built while the repository was private have none; for those, `SHA256SUMS` is the only check. When a release has one, check it with the [GitHub CLI](https://cli.github.com/):
 
 ```
-gh attestation verify Dongleless-Setup-<version>.exe --repo aeternus-oss/dongleless
+gh attestation verify Dongleless-win-Setup.exe --repo aeternus-oss/dongleless
 ```
 
 ## Uninstall
 
 Open **Settings > Apps > Installed apps**, find **Dongleless** and choose **Uninstall**.
 
-This stops Dongleless and removes the program and its sign-in entry. Lovense Connect is not touched.
+This removes the sign-in entry, stops Dongleless and removes the program and its Start menu entry. If Lovense Connect is still running with the debugging port Dongleless opened, the uninstall closes it, as **Quit** does, so your toys disconnect; the next time you open Connect it starts normally. A Connect without a debugging port is left alone.
 
 ## Risks
 
@@ -116,7 +120,7 @@ Roles: the maintainer of this repository is the author, the reviewer and the app
 
 Dongleless releases carry no code signature today. Check each download as described in [Check the download](#check-the-download).
 
-Privacy: Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1. It has no telemetry and opens no other connection.
+Privacy: Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates. It reaches GitHub only at `api.github.com`, `github.com` and `*.githubusercontent.com`, has no telemetry and opens no other connection.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -126,7 +130,7 @@ Dongleless is released under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICE
 
 ## For developers
 
-Dongleless is one Rust program, `Dongleless.exe`, with its code in `src/`. `cargo build --release --target x86_64-pc-windows-msvc` builds it; with no command it starts the tray program, `inspect-connect` writes the inspection report described in [Commands](#commands), and `--version` prints its version. The installer script is `installer/dongleless.iss`; `.github/workflows/build.yml` builds the program and the installer on a Windows runner with Cargo and Inno Setup, on pull requests (as an artifact) and on `v*` tags (as a release asset). The build fails when `Dongleless.exe` is larger than 6 MiB.
+Dongleless is one Rust program, `Dongleless.exe`, with its code in `src/`. `cargo build --release --target x86_64-pc-windows-msvc` builds it; with no command it starts the tray program, `inspect-connect` writes the inspection report described in [Commands](#commands), and `--version` prints its version. `.github/workflows/build.yml` builds the program on a Windows runner with Cargo and packs it with [Velopack](https://velopack.io/)'s `vpk pack` into the setup, the full and delta update packages and `releases.win.json`, the feed the update check reads; on pull requests as an artifact, and on `v*` tags as release assets. The program calls `VelopackApp::build().run()` first in `main`, which runs the install and uninstall hooks that add and remove the `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` entry; the update check lives in `src/update.rs`. The build fails when `Dongleless.exe` is larger than 6 MiB.
 
 The tests use fakes, so they run on Linux too; the tests that run the unlock in a fake Connect page also need `node`, and pass without running it when `node` is missing. Before a pull request, run:
 
@@ -137,7 +141,7 @@ cargo fmt --check
 cargo audit
 ```
 
-The build tasks live in the `xtask` crate: `cargo run -p xtask -- messages` and `cargo run -p xtask -- size-gate <file>`. `THIRD_PARTY_NOTICES.md` is generated by [cargo-about](https://github.com/EmbarkStudios/cargo-about) from `about.toml` and `about.hbs`; after changing a dependency, regenerate it and commit it, since the build fails while it is stale:
+The build tasks live in the `xtask` crate, such as `cargo run -p xtask -- size-gate <file>`. `THIRD_PARTY_NOTICES.md` is generated by [cargo-about](https://github.com/EmbarkStudios/cargo-about) from `about.toml` and `about.hbs`; after changing a dependency, regenerate it and commit it, since the build fails while it is stale:
 
 ```
 cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md
@@ -145,12 +149,4 @@ cargo about generate --locked about.hbs -o THIRD_PARTY_NOTICES.md
 
 ### Translations
 
-Each language has a folder in `locales/` named by its tag (`en`, `pt-BR`, `zh-Hans`, ...) with two [Fluent](https://projectfluent.org/) files: `tray.ftl` for the icon and `installer.ftl` for the installer's own messages. English is the reference: every file has the same keys and the same placeables (`{ $code }`, `{ $log }`) as `en`, tray texts fit in 127 characters, and in `installer.ftl` `\n` starts a new line. Machine-translated files start with `# Machine-translated. Corrections welcome.` The tests check all of this.
-
-The program embeds the `tray.ftl` files when it is built. The installer does not read the `.ftl` files itself: the `messages` task writes them into `installer/messages.iss`, which `installer/dongleless.iss` includes. After changing an `installer.ftl`, regenerate it and commit both; the tests fail while it is stale:
-
-```
-cargo run -p xtask -- messages
-```
-
-Only languages with an official Inno Setup 7 translation go into the installer, listed in `OFFICIAL_INNO_LANGUAGES` in `xtask/src/messages.rs`.
+Each language has a folder in `locales/` named by its tag (`en`, `pt-BR`, `zh-Hans`, ...) with the [Fluent](https://projectfluent.org/) file `tray.ftl` for the icon. English is the reference: every file has the same keys and the same placeables as `en`, and each text fits in 127 characters. Machine-translated files start with `# Machine-translated. Corrections welcome.` The tests check all of this. The program embeds the `tray.ftl` files when it is built.

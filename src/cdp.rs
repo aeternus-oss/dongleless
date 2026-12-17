@@ -1,16 +1,47 @@
-//! Chrome DevTools Protocol client for 127.0.0.1, just enough to evaluate an expression.
+//! Chrome DevTools Protocol client for 127.0.0.1, just enough to evaluate an expression
+//! and to ask the browser to close.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 pub const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
-const REQUEST_ID: u64 = 1;
 const HTTP_RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// One open websocket to a window, with the id of its next request.
+struct Session {
+    socket: WebSocket<TcpStream>,
+    next_id: u64,
+}
+
+/// Why an exchange over a websocket failed.
+struct Failure {
+    message: String,
+    timed_out: bool,
+}
+
+impl Failure {
+    fn new(message: impl fmt::Display) -> Self {
+        Self {
+            message: message.to_string(),
+            timed_out: false,
+        }
+    }
+}
+
+type SessionKey = (u16, String);
+
+thread_local! {
+    /// The websocket of each window, kept open across ticks. Per thread, so that
+    /// `CdpDebugger` stays a plain value that any thread can use.
+    static SESSIONS: RefCell<HashMap<SessionKey, Session>> = RefCell::new(HashMap::new());
+}
 
 /// The debugging port did not answer, or the page rejected an expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +70,13 @@ impl Debugger for CdpDebugger {
     fn pages(&mut self, port: u16) -> Result<Vec<String>, DebuggerError> {
         let body = http_get(port, "/json/list")
             .map_err(|error| DebuggerError(format!("Cannot list windows: {error}")))?;
-        page_paths(&body).map_err(|error| DebuggerError(format!("Cannot list windows: {error}")))
+        let paths = page_paths(&body)
+            .map_err(|error| DebuggerError(format!("Cannot list windows: {error}")))?;
+        // Websockets of windows that closed, or of an earlier port, are let go.
+        SESSIONS.with_borrow_mut(|sessions| {
+            sessions.retain(|(kept_port, page), _| *kept_port == port && paths.contains(page));
+        });
+        Ok(paths)
     }
 
     fn evaluate(
@@ -169,28 +206,100 @@ fn url_path(url: &str) -> &str {
     &path[..end]
 }
 
-fn request_evaluation(port: u16, page: &str, expression: &str) -> Result<Value, String> {
-    let stream = connect(port).map_err(|error| error.to_string())?;
+/// Asks the browser behind `port` to close itself; `Ok` once the request was delivered.
+pub fn close_browser(port: u16) -> Result<(), DebuggerError> {
+    let failed = |error: String| DebuggerError(format!("Cannot ask Connect to close: {error}"));
+    let body = http_get(port, "/json/version").map_err(failed)?;
+    let version: Value =
+        serde_json::from_slice(&body).map_err(|error| failed(error.to_string()))?;
+    let url = version
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| failed("no browser address".to_owned()))?;
+    // Only the path is kept, so the address in the reply cannot redirect us elsewhere.
+    let mut session = open_session(port, url_path(url)).map_err(|error| failed(error.message))?;
+    let request = json!({"id": session.next_id, "method": "Browser.close"});
+    session
+        .socket
+        .send(Message::text(request.to_string()))
+        .map_err(|error| failed(error.to_string()))?;
+    // The browser may close the socket instead of answering; the request arrived either way.
+    let _ = session.socket.read();
+    Ok(())
+}
+
+fn open_session(port: u16, page: &str) -> Result<Session, Failure> {
+    let stream = connect(port).map_err(io_failure)?;
     let address = format!("ws://127.0.0.1:{port}{page}");
-    let (mut socket, _) =
-        tungstenite::client::client(address.as_str(), stream).map_err(|error| error.to_string())?;
+    let (socket, _) =
+        tungstenite::client::client(address.as_str(), stream).map_err(Failure::new)?;
+    Ok(Session { socket, next_id: 1 })
+}
+
+fn io_failure(error: std::io::Error) -> Failure {
+    Failure {
+        timed_out: matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        message: error.to_string(),
+    }
+}
+
+fn socket_failure(error: tungstenite::Error) -> Failure {
+    match error {
+        tungstenite::Error::Io(error) => io_failure(error),
+        other => Failure::new(other),
+    }
+}
+
+/// Evaluates over the window's kept websocket, opening a new one when there is none or
+/// when the kept one was closed. A websocket that failed is never kept.
+fn request_evaluation(port: u16, page: &str, expression: &str) -> Result<Value, String> {
+    let key = (port, page.to_owned());
+    let kept = SESSIONS.with_borrow_mut(|sessions| sessions.remove(&key));
+    let reused = kept.is_some();
+    let mut session = match kept {
+        Some(session) => session,
+        None => open_session(port, page).map_err(|failure| failure.message)?,
+    };
+    let reply = match evaluate_over(&mut session, expression) {
+        Ok(reply) => reply,
+        // A page that is slow to answer is not asked twice.
+        Err(failure) if reused && !failure.timed_out => {
+            session = open_session(port, page).map_err(|failure| failure.message)?;
+            evaluate_over(&mut session, expression).map_err(|failure| failure.message)?
+        }
+        Err(failure) => return Err(failure.message),
+    };
+    SESSIONS.with_borrow_mut(|sessions| sessions.insert(key, session));
+    Ok(reply)
+}
+
+fn evaluate_over(session: &mut Session, expression: &str) -> Result<Value, Failure> {
+    let id = session.next_id;
+    session.next_id += 1;
     let request = json!({
-        "id": REQUEST_ID,
+        "id": id,
         "method": "Runtime.evaluate",
         "params": {"expression": expression, "returnByValue": true},
     });
-    socket
+    session
+        .socket
         .send(Message::text(request.to_string()))
-        .map_err(|error| error.to_string())?;
+        .map_err(socket_failure)?;
     loop {
-        let payload = match socket.read().map_err(|error| error.to_string())? {
+        let payload = match session.socket.read().map_err(socket_failure)? {
             Message::Text(text) => text.as_bytes().to_vec(),
             Message::Binary(data) => data.to_vec(),
-            Message::Close(_) => return Err("The debugging port closed the connection".to_owned()),
+            Message::Close(_) => {
+                return Err(Failure::new("The debugging port closed the connection"));
+            }
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
         };
-        let reply: Value = serde_json::from_slice(&payload).map_err(|error| error.to_string())?;
-        if reply.get("id").and_then(Value::as_u64) == Some(REQUEST_ID) {
+        let reply: Value = serde_json::from_slice(&payload).map_err(Failure::new)?;
+        // Events and late replies to earlier requests share the socket and are skipped.
+        if reply.get("id").and_then(Value::as_u64) == Some(id) {
             return Ok(reply);
         }
     }

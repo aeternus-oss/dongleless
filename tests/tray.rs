@@ -321,6 +321,12 @@ fn a_language_pick_is_saved_and_switches_the_tooltip() {
             shell.calls,
             [notified(Action::Modify, language, State::Waiting)]
         );
+
+        tray.handle(Event::MenuRequested, &mut shell);
+        let (_, entries) = shell.submenu.take().unwrap();
+        let checked: Vec<_> = entries.iter().filter(|(.., checked)| *checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].0, choice);
     }
 }
 

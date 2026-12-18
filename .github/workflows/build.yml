@@ -617,7 +617,9 @@ jobs:
   release:
     name: Publish the release
     needs: [zizmor, build, sign]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.zizmor.result == 'success' && needs.build.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -711,7 +713,9 @@ jobs:
   winget:
     name: Submit to winget
     needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

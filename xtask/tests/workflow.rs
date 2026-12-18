@@ -490,8 +490,31 @@ fn an_unsigned_build_still_publishes_with_a_notice() {
     assert!(flat.contains("::notice title=Unsigned build::"), "{flat}");
     assert!(!flat.contains("exit 1"), "{flat}");
     let release = job(&workflow, "release");
-    assert!(!release.contains("authenticode"), "{release}");
+    let code: Vec<&str> = release
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    assert!(
+        !code.iter().any(|line| line.contains("authenticode")),
+        "{release}"
+    );
     assert!(!release.contains("SIGNPATH"), "{release}");
+}
+
+#[test]
+fn jobs_after_signing_still_run_when_authenticode_is_skipped() {
+    let workflow = workflow();
+    for (name, needs) in [
+        ("release", &["zizmor", "build", "sign"][..]),
+        ("winget", &["build", "release"][..]),
+    ] {
+        let flat = collapse_whitespace(&job(&workflow, name));
+        assert!(flat.contains("if: ${{ !cancelled() &&"), "{flat}");
+        for need in needs {
+            let check = format!("needs.{need}.result == 'success'");
+            assert!(flat.contains(&check), "{name} misses {check}: {flat}");
+        }
+    }
 }
 
 #[test]
@@ -563,7 +586,7 @@ fn the_winget_job_runs_after_the_release_on_tags_with_read_access_only() {
         .expect("the job has steps");
     assert!(header.contains("    needs: [build, release]\n"), "{header}");
     assert!(
-        header.contains("    if: startsWith(github.ref, 'refs/tags/v')\n"),
+        header.contains("startsWith(github.ref, 'refs/tags/v') &&"),
         "{header}"
     );
     assert!(header.contains("    runs-on: ubuntu-latest\n"), "{header}");
@@ -803,7 +826,7 @@ fn the_build_job_publishes_nothing() {
 fn release_job_runs_only_for_tags_with_release_permissions() {
     let workflow = workflow();
     let release = job(&workflow, "release");
-    assert!(release.contains("if: startsWith(github.ref, 'refs/tags/v')"));
+    assert!(release.contains("startsWith(github.ref, 'refs/tags/v') &&"));
     for permission in ["contents: write", "id-token: write", "attestations: write"] {
         assert!(release.contains(permission), "{permission}");
     }

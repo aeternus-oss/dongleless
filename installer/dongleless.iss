@@ -40,8 +40,9 @@ MinVersion=10.0
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 WizardStyle=modern
-; The language follows Windows and the picker shows only when no language matches.
-ShowLanguageDialog=auto
+; The language list always shows, preselecting the Windows match or, on an upgrade, the previous
+; pick, which [Registry] saves as the tray's Language choice.
+ShowLanguageDialog=yes
 UsePreviousLanguage=yes
 CloseApplications=yes
 RestartApplications=no
@@ -104,6 +105,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; Tasks: startwithwindows
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#AppName}"; Flags: deletevalue; Tasks: not startwithwindows
+; The Language choice the tray reads: the Inno name of the picked language (es, pt_BR). A
+; silent update leaves it as it is. The uninstaller removes it and the key when empty: the
+; second entry writes nothing and only records that, also for copies installed silently.
+Root: HKCU; Subkey: "Software\Dongleless"; ValueType: string; ValueName: "Language"; ValueData: "{language}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: not WizardSilent
+Root: HKCU; Subkey: "Software\Dongleless"; ValueType: none; ValueName: "Language"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Run]
 ; An interactive install offers to open Dongleless with its welcome window; an update, which the

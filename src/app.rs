@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cdp::{Debugger, DebuggerError};
 use crate::connect::{Clock, ConnectController, ConnectProcess, ConnectProcesses, State};
-use crate::texts::Texts;
+use crate::texts::{LanguageSource, Texts};
 use crate::tray::Shell;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -451,8 +451,20 @@ pub fn init_logging() {
 }
 
 /// The first line of each run of the tray.
-pub fn startup_line(version: &str, language: &str, windows_build: u32) -> String {
-    format!("Dongleless {version} started, language {language}, Windows build {windows_build}")
+pub fn startup_line(
+    version: &str,
+    language: &str,
+    source: LanguageSource,
+    windows_build: u32,
+) -> String {
+    let source = match source {
+        LanguageSource::Chosen => "chosen",
+        LanguageSource::Windows => "Windows",
+    };
+    format!(
+        "Dongleless {version} started, language {language} ({source}), \
+         Windows build {windows_build}"
+    )
 }
 
 impl log::Log for Logger {
@@ -558,11 +570,11 @@ pub(crate) fn start_logging() {
 
 #[cfg(windows)]
 fn log_start() {
-    let preferred = crate::win32::shell::preferred_ui_languages();
-    let preferred: Vec<&str> = preferred.iter().map(String::as_str).collect();
+    let (language, source) = crate::texts::user_language();
     let line = startup_line(
         env!("CARGO_PKG_VERSION"),
-        crate::texts::choose(&preferred),
+        language,
+        source,
         crate::win32::shell::windows_build(),
     );
     log::info!("{line}");
@@ -581,7 +593,10 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
     if let Err(error) = crate::win32::set_efficiency_mode() {
         log::warn!("Cannot use efficiency mode: {error}");
     }
-    let tray = Tray::new(texts.clone());
+    let tray = Tray::new(*texts);
+    let (language, source) = crate::texts::user_language();
+    let chosen = (source == LanguageSource::Chosen).then_some(language);
+    tray.use_texts(*texts, chosen);
     let (quit_sender, quit) = channel();
     let (notice_sender, notices) = channel();
     // The window does not exist before its handler, so the handler gets its poster later.
@@ -599,7 +614,7 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
             }
         }
         if event == Event::SecondInstance {
-            notify_already_running(texts, shell);
+            notify_already_running(&tray.texts(), shell);
         }
         match tray.handle(event, shell) {
             // A watcher that is gone has already asked the window to stop.
@@ -609,6 +624,14 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
             Some(Request::Update) => {
                 if let Some(&poster) = handler_poster.get() {
                     start_update(poster, update_notices.clone(), update_quit.clone());
+                }
+            }
+            Some(Request::Language(choice)) => {
+                // The pick still applies to this run when it cannot be saved.
+                let texts = Texts::for_choice(choice);
+                let save = crate::win32::shell::save_language;
+                if let Err(error) = tray.apply_language(choice, texts, save, shell) {
+                    log::error!("Cannot save the Language choice: {error}");
                 }
             }
             None => {}

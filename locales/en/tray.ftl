@@ -10,3 +10,5 @@ welcome = Dongleless is running next to the clock. Now open Lovense Connect.
 welcome-overflow-hint = On Windows 11 the icon may be hidden under ^ next to the clock. You can drag it onto the taskbar.
 already-running-title = Dongleless is already running
 already-running-body = Find its icon next to the clock, or under ^.
+language = Language
+language-windows = Same as Windows

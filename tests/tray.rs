@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use dongleless::connect::State;
-use dongleless::texts::Texts;
+use dongleless::texts::{Texts, locale_tags};
 use dongleless::tray::{
     Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, color,
     opens_menu, state_icon,
@@ -115,7 +115,11 @@ struct FakeShell {
     refuses_modify: bool,
     size: Option<u32>,
     shown_size: u8,
+    submenu: Option<Submenu>,
 }
+
+/// The title of the Language submenu and its entries as tag, label and check mark.
+type Submenu = (String, Vec<(Option<&'static str>, String, bool)>);
 
 impl Shell for FakeShell {
     fn icon_size(&self) -> u32 {
@@ -153,6 +157,12 @@ impl Shell for FakeShell {
             UpdateItem::Offered(text) => (text.to_owned(), true),
             UpdateItem::Running(text) => (text.to_owned(), false),
         });
+        let entries = menu
+            .languages
+            .iter()
+            .map(|item| (item.tag, item.label.to_owned(), item.checked))
+            .collect();
+        self.submenu = Some((menu.language_title.to_owned(), entries));
         self.calls.push(Call::Menu(
             menu.status.to_owned(),
             update,
@@ -217,6 +227,139 @@ fn the_menu_has_the_state_line_and_quit_and_picking_it_quits() {
 
     let status = Texts::load("es").state_text(State::Ready).to_owned();
     assert_eq!(shell.calls, [Call::Menu(status, None, "Salir".to_owned())]);
+}
+
+#[test]
+fn the_language_submenu_lists_same_as_windows_checked_and_each_locale_by_its_own_name() {
+    let tray = Tray::new(Texts::load("es"));
+    let mut shell = FakeShell::default();
+
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    let entries = [
+        (None, "Igual que Windows"),
+        (Some("en"), "English"),
+        (Some("es"), "Español"),
+        (Some("pt-BR"), "Português (Brasil)"),
+        (Some("ru"), "Русский"),
+        (Some("fr"), "Français"),
+        (Some("de"), "Deutsch"),
+        (Some("ja"), "日本語"),
+        (Some("it"), "Italiano"),
+        (Some("pl"), "Polski"),
+        (Some("ko"), "한국어"),
+        (Some("zh-Hans"), "简体中文"),
+        (Some("ro"), "Română"),
+    ]
+    .map(|(tag, label)| (tag, label.to_owned(), tag.is_none()));
+    assert_eq!(shell.submenu, Some(("Idioma".to_owned(), entries.to_vec())));
+}
+
+#[test]
+fn picking_a_language_asks_for_it() {
+    for tag in [Some("de"), None] {
+        let tray = Tray::new(Texts::load("en"));
+        let mut shell = FakeShell {
+            picks: Some(Choice::Language(tag)),
+            ..FakeShell::default()
+        };
+
+        assert_eq!(
+            tray.handle(Event::MenuRequested, &mut shell),
+            Some(Request::Language(tag))
+        );
+    }
+}
+
+#[test]
+fn new_texts_switch_the_tooltip_the_menu_and_the_check_mark() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+    tray.handle(Event::IconMissing, &mut shell);
+    shell.calls.clear();
+
+    tray.use_texts(Texts::load("de"), Some("de"));
+    tray.handle(Event::Refresh, &mut shell);
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    assert_eq!(tray.texts(), Texts::load("de"));
+    assert_eq!(
+        shell.calls,
+        [
+            notified(Action::Modify, "de", State::Waiting),
+            menu_with_update(&Texts::load("de"), None),
+        ]
+    );
+    let (title, entries) = shell.submenu.unwrap();
+    assert_eq!(title, "Sprache");
+    let checked: Vec<_> = entries.iter().filter(|(.., checked)| *checked).collect();
+    assert_eq!(checked, [&(Some("de"), "Deutsch".to_owned(), true)]);
+}
+
+#[test]
+fn a_language_pick_is_saved_and_switches_the_tooltip() {
+    for (choice, language) in [(Some("de"), "de"), (None, "en")] {
+        let tray = Tray::new(Texts::load("es"));
+        let mut shell = FakeShell::default();
+        tray.handle(Event::IconMissing, &mut shell);
+        shell.calls.clear();
+        let mut saved = Vec::new();
+
+        let applied = tray.apply_language(
+            choice,
+            Texts::load(language),
+            |tag| {
+                saved.push(tag.map(str::to_owned));
+                Ok(())
+            },
+            &mut shell,
+        );
+
+        assert!(applied.is_ok());
+        assert_eq!(saved, [choice.map(str::to_owned)]);
+        assert_eq!(
+            shell.calls,
+            [notified(Action::Modify, language, State::Waiting)]
+        );
+
+        tray.handle(Event::MenuRequested, &mut shell);
+        let (_, entries) = shell.submenu.take().unwrap();
+        let checked: Vec<_> = entries.iter().filter(|(.., checked)| *checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].0, choice);
+    }
+}
+
+#[test]
+fn a_language_pick_that_cannot_be_saved_still_applies() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+    tray.handle(Event::IconMissing, &mut shell);
+
+    let applied = tray.apply_language(
+        Some("de"),
+        Texts::load("de"),
+        |_| Err(std::io::Error::other("denied")),
+        &mut shell,
+    );
+
+    assert!(applied.is_err());
+    assert_eq!(tray.texts(), Texts::load("de"));
+}
+
+#[test]
+fn every_shipped_locale_is_in_the_language_submenu() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+
+    tray.handle(Event::MenuRequested, &mut shell);
+
+    let (_, entries) = shell.submenu.unwrap();
+    let mut listed: Vec<&str> = entries.iter().filter_map(|(tag, ..)| *tag).collect();
+    listed.sort_unstable();
+    let mut shipped: Vec<&str> = locale_tags().collect();
+    shipped.sort_unstable();
+    assert_eq!(listed, shipped);
 }
 
 #[test]

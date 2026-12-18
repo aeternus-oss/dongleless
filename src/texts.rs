@@ -1,5 +1,5 @@
-//! The words the tray shows, in the Windows display language, from the Fluent files
-//! in `locales/`, which `build.rs` compiles into the program.
+//! The words the tray shows, in the chosen or else the Windows display language, from the
+//! Fluent files in `locales/`, which `build.rs` compiles into the program.
 
 use crate::connect::State;
 
@@ -7,7 +7,16 @@ include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 const FALLBACK: &str = "en";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where the language of the tray comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageSource {
+    /// The Language choice.
+    Chosen,
+    /// The Windows display language.
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Texts {
     messages: &'static [(&'static str, &'static str)],
 }
@@ -15,7 +24,12 @@ pub struct Texts {
 impl Texts {
     /// The texts for a language tag such as `es-MX`, or English when it has no locale.
     pub fn load(language: &str) -> Self {
-        let tag = choose(&[language]);
+        Self::for_tag(choose(&[language]))
+    }
+
+    /// The texts of the locale with exactly this tag, or English when there is none.
+    pub fn for_tag(tag: &str) -> Self {
+        let tag = locale_tags().find(|name| *name == tag).unwrap_or(FALLBACK);
         let messages = LOCALES
             .iter()
             .find(|(name, _)| *name == tag)
@@ -37,11 +51,16 @@ impl Texts {
             )
     }
 
-    /// The texts for the user's Windows display language.
-    pub fn for_user() -> Self {
+    /// The texts for `choice`, or for the Windows display language when it is `None`.
+    pub fn for_choice(choice: Option<&str>) -> Self {
         let languages = preferred_languages();
         let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
-        Self::load(choose(&languages))
+        Self::for_tag(resolve(choice, &languages).0)
+    }
+
+    /// The texts for the user's Language choice, else their Windows display language.
+    pub fn for_user() -> Self {
+        Self::for_tag(user_language().0)
     }
 
     pub fn state_text(&self, state: State) -> &str {
@@ -78,6 +97,31 @@ impl Texts {
     }
 }
 
+/// The tags of the shipped locales.
+pub fn locale_tags() -> impl Iterator<Item = &'static str> {
+    LOCALES.iter().map(|&(tag, _)| tag)
+}
+
+/// Picks the locale of the saved Language choice, else the one for the user's languages.
+/// The choice may separate its parts with `_`, as Setup does.
+pub fn resolve(saved: Option<&str>, preferred: &[&str]) -> (&'static str, LanguageSource) {
+    if let Some(saved) = saved {
+        let wanted = saved.replace('_', "-");
+        if let Some(tag) = locale_tags().find(|tag| tag.eq_ignore_ascii_case(&wanted)) {
+            return (tag, LanguageSource::Chosen);
+        }
+        log::warn!("Ignoring the unknown Language choice {saved:?}");
+    }
+    (choose(preferred), LanguageSource::Windows)
+}
+
+/// [`resolve`] for what is saved and what Windows prefers.
+pub(crate) fn user_language() -> (&'static str, LanguageSource) {
+    let languages = preferred_languages();
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    resolve(saved_language().as_deref(), &languages)
+}
+
 /// Picks the locale for the user's languages, most preferred first.
 pub fn choose(preferred: &[&str]) -> &'static str {
     preferred
@@ -87,8 +131,7 @@ pub fn choose(preferred: &[&str]) -> &'static str {
 }
 
 fn locale_for(language: &str) -> Option<&'static str> {
-    let tags = || LOCALES.iter().map(|&(tag, _)| tag);
-    let exact = |wanted: &str| tags().find(|tag| tag.eq_ignore_ascii_case(wanted));
+    let exact = |wanted: &str| locale_tags().find(|tag| tag.eq_ignore_ascii_case(wanted));
     let base = base_of(language);
     // Simplified Chinese is the only Chinese shipped, and it must not stand in for Traditional.
     if base == "zh" {
@@ -97,7 +140,7 @@ fn locale_for(language: &str) -> Option<&'static str> {
     }
     exact(language)
         .or_else(|| exact(base))
-        .or_else(|| tags().find(|tag| base_of(tag).eq_ignore_ascii_case(base)))
+        .or_else(|| locale_tags().find(|tag| base_of(tag).eq_ignore_ascii_case(base)))
 }
 
 fn base_of(tag: &str) -> &str {
@@ -112,4 +155,14 @@ fn preferred_languages() -> Vec<String> {
 #[cfg(not(windows))]
 fn preferred_languages() -> Vec<String> {
     Vec::new()
+}
+
+#[cfg(windows)]
+fn saved_language() -> Option<String> {
+    crate::win32::shell::saved_language()
+}
+
+#[cfg(not(windows))]
+fn saved_language() -> Option<String> {
+    None
 }

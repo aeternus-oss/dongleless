@@ -6,13 +6,23 @@ Tray strings SHALL live in `locales/<tag>/tray.ftl` for en, es, pt-BR, ru, fr, d
 - WHEN a test lists `locales/`
 - THEN it finds the 12 tags with their file and the keys of en
 
-### Requirement: Tray follows the Windows UI language
-Source: #19 S2
-The tray SHALL pick the exact tag, then the base language, then a locale with the same base (Chinese only as zh-Hans for simplified), else en; missing keys fall back to en.
+### Requirement: Language choice, else Windows
+Source: #19 S2, #101 S4 S7
+The tray SHALL use the Language choice (`HKCU\Software\Dongleless`, REG_SZ `Language`), reading `_` and `-` alike and ignoring case. An unknown, empty or unreadable value SHALL be ignored with a log warning. Without a usable choice, the tray SHALL follow the Windows display language. The startup log line SHALL say which of the two gave the language.
+
+For the Windows display language, the tray SHALL pick the exact tag, then the base language, then a locale with the same base (Chinese only as zh-Hans for simplified), else en; missing keys fall back to en.
 
 #### Scenario: Regional Portuguese
-- WHEN the preferred list is pt-PT, en-US
+- WHEN there is no Language choice and the preferred list is pt-PT, en-US
 - THEN the tray uses pt-BR
+
+#### Scenario: Chosen language
+- WHEN `Language` is `es` on English Windows
+- THEN the tray is in Spanish and the log reads `language es (chosen)`
+
+#### Scenario: Unknown choice
+- WHEN `Language` is `xx`
+- THEN the tray follows Windows and logs a warning
 
 ### Requirement: Translation files are validated
 Source: #35 S7
@@ -45,3 +55,19 @@ Both READMEs SHALL start with download and run, keep hash checks optional, link 
 #### Scenario: Spanish reader
 - WHEN a reader follows README.es.md
 - THEN every step is in Spanish
+
+### Requirement: Language submenu in the tray
+Source: #101 S5
+The tray menu SHALL have a Language submenu just before Quit: "Same as Windows", then the 12 Locales by their own names, with the active entry checked.
+
+#### Scenario: No Language choice
+- WHEN the user opens the menu with no Language choice
+- THEN "Same as Windows" is checked
+
+### Requirement: Picking a language applies at once
+Source: #101 S6
+Picking a submenu entry SHALL save it as the Language choice ("Same as Windows" deletes the value), and the menu, tooltip and notifications SHALL switch at once.
+
+#### Scenario: Picking German
+- WHEN the user picks Deutsch
+- THEN the tooltip turns German without a restart

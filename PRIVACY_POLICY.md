@@ -20,10 +20,11 @@ Dongleless writes these, and never sends them anywhere:
 - A setup log in your Windows temporary folder, written when you install or update.
 - `connect-inspection.json`, in the same folder, only if you run `inspect-connect`. It describes how Lovense Connect is installed, including its folder, which may contain your Windows user name.
 - If you keep that option in the setup, an entry that starts Dongleless when you sign in to Windows.
+- The language you pick in the setup, as the value `Language` under `HKEY_CURRENT_USER\Software\Dongleless` in the Windows registry. It holds only a language name, such as `es`.
 
 Read a log or report before you share it in a bug report: anything you post on GitHub is public.
 
-Uninstalling removes the program and the sign-in entry. It keeps `%LOCALAPPDATA%\Dongleless`; delete that folder to remove the log and reports.
+Uninstalling removes the program, the sign-in entry and the language choice. It keeps `%LOCALAPPDATA%\Dongleless`; delete that folder to remove the log and reports.
 
 ## Lovense and your toys
 

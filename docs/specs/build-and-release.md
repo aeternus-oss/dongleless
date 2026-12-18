@@ -55,12 +55,16 @@ The tray SHALL check GitHub Releases about 90 seconds after start and every 6 ho
 - THEN the menu offers the update and no download starts until it is chosen
 
 ### Requirement: Per-user setup wizard
-Source: #62 S1
-The release SHALL ship an Inno Setup wizard `Dongleless-Setup-<version>.exe` with a language dialog for the 12 tray languages, installing per user without administrator rights into `%LOCALAPPDATA%\Programs\Dongleless` (changeable), with checked desktop-shortcut and start-with-Windows tasks, a Start menu entry and a final page that opens Dongleless.
+Source: #62 S1, #101 S1, #101 S2
+The release SHALL ship an Inno Setup wizard `Dongleless-Setup-<version>.exe` that always shows the list of the 12 tray languages, preselecting the Windows match or, on an upgrade, the previous pick, installing per user without administrator rights into `%LOCALAPPDATA%\Programs\Dongleless` (changeable), with checked desktop-shortcut and start-with-Windows tasks, a Start menu entry and a final page that opens Dongleless. An interactive setup SHALL save the picked language as the Language choice, the REG_SZ value `Language` under `HKCU\Software\Dongleless` holding its Inno name (`pt_BR`); a silent setup SHALL never write it.
 
 #### Scenario: Standard user setup
 - WHEN a standard user runs the setup
 - THEN no UAC prompt appears and every wizard page is in the chosen language
+
+#### Scenario: Silent update
+- WHEN the Updater runs the setup silently
+- THEN the Language choice is unchanged
 
 ### Requirement: Welcome window after installing
 Source: #62 S2
@@ -79,8 +83,8 @@ A downloaded setup SHALL run only if its minisign signature was made for the ver
 - THEN it does not run
 
 ### Requirement: Uninstall and migration
-Source: #62 S6
-Uninstalling SHALL remove the program, shortcuts and sign-in entry, close a Connect left with a debugging port and keep `%LOCALAPPDATA%\Dongleless`; installing over 0.4 or earlier SHALL run its uninstaller first and stop if the user refuses.
+Source: #62 S6, #101 S3
+Uninstalling SHALL remove the program, shortcuts, sign-in entry and the `Language` value (and `HKCU\Software\Dongleless` when empty), close a Connect left with a debugging port and keep `%LOCALAPPDATA%\Dongleless`; installing over 0.4 or earlier SHALL run its uninstaller first and stop if the user refuses.
 
 #### Scenario: Old per-machine install
 - WHEN an old per-machine install exists

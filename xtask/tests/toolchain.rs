@@ -93,7 +93,6 @@ fn the_recreate_tool_and_the_registry_writer_are_gone() {
         assert!(!root().join(path).exists(), "{path} still exists");
     }
     assert!(!read("xtask/src/main.rs").contains("recreate"));
-    assert!(!read("Cargo.toml").contains("Win32_System_Registry"));
 }
 
 #[test]

@@ -242,40 +242,73 @@ fn the_build_job_holds_no_release_key_and_signs_nothing() {
 }
 
 #[test]
-fn a_tag_whose_commit_is_not_on_main_fails_before_signing() {
+fn a_release_tag_passes_the_gates_before_signing() {
     let workflow = workflow();
-    let gate = job(&workflow, "tag-on-main");
-    let gate_header = header(&gate);
-    assert!(
-        gate_header.contains("    if: startsWith(github.ref, 'refs/tags/v')\n"),
-        "{gate_header}"
-    );
-    assert!(
-        collapse_whitespace(&gate_header).contains("permissions: contents: read"),
-        "{gate_header}"
-    );
-    assert!(!gate.contains("secrets."), "{gate}");
-    let check = step(&gate, "Check that the tagged commit is on main");
-    assert!(check.contains("COMMIT: ${{ github.sha }}"), "{check}");
-    assert!(check.contains("GH_TOKEN: ${{ github.token }}"), "{check}");
-    let flat = collapse_whitespace(&check);
+    let gates = job(&workflow, "release-gates");
+    let gates_header = header(&gates);
     for wanted in [
-        "gh api \"repos/$REPOSITORY/compare/$COMMIT...main\" --jq .status",
-        "identical|ahead)",
-        "exit 1",
+        "    name: release gates\n",
+        "    if: startsWith(github.ref, 'refs/tags/v')\n",
+        "    runs-on: ubuntu-latest\n",
     ] {
-        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
-    }
-    for signer in ["sign", "authenticode"] {
-        let signer_header = header(&job(&workflow, signer));
         assert!(
-            signer_header.contains("tag-on-main"),
-            "{signer} does not wait for the tag check: {signer_header}"
+            gates_header.contains(wanted),
+            "{wanted} is missing from {gates_header}"
         );
     }
     assert!(
-        header(&job(&workflow, "sign")).contains("needs.tag-on-main.result == 'success'"),
-        "the sign job runs only after a passed tag check"
+        collapse_whitespace(&gates_header).contains("permissions: contents: read checks: read"),
+        "{gates_header}"
+    );
+    assert!(!gates_header.contains("write"), "{gates_header}");
+    assert!(!gates_header.contains("environment:"), "{gates_header}");
+    assert!(!gates.contains("secrets."), "{gates}");
+    for forbidden in ["rust-cache", "actions/cache"] {
+        assert!(
+            !gates.contains(forbidden),
+            "{forbidden} is in the gates job"
+        );
+    }
+    let check = step(&gates, "Check the release gates");
+    assert!(check.contains("GH_TOKEN: ${{ github.token }}"), "{check}");
+    assert!(
+        check.contains("REF_NAME: ${{ github.ref_name }}"),
+        "{check}"
+    );
+    assert!(
+        check.contains("run: target/release/xtask release-gates \"$REF_NAME\""),
+        "{check}"
+    );
+    let section = step(&gates, "Write the changelog section of the version");
+    assert!(
+        section.contains(
+            "target/release/xtask changelog-section \"${REF_NAME#v}\" > \"$RUNNER_TEMP/changelog-section.md\""
+        ),
+        "{section}"
+    );
+    let steps = steps(&gates);
+    let position = |needle: &str| {
+        steps
+            .iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("no step contains {needle}"))
+    };
+    assert!(position("xtask release-gates") < position("xtask changelog-section"));
+    assert!(steps[position("actions/upload-artifact@")].contains("name: release-notes"));
+    for signer in ["sign", "authenticode"] {
+        let signer_header = header(&job(&workflow, signer));
+        assert!(
+            signer_header.contains("release-gates"),
+            "{signer} does not wait for the release gates: {signer_header}"
+        );
+    }
+    assert!(
+        header(&job(&workflow, "sign")).contains("needs.release-gates.result == 'success'"),
+        "the sign job runs only after passed release gates"
+    );
+    assert!(
+        !workflow.contains("tag-on-main"),
+        "the old gate job is gone"
     );
 }
 
@@ -286,7 +319,7 @@ fn the_sign_job_runs_on_tags_in_the_release_environment_without_a_cache() {
     let sign_header = header(&sign);
     for wanted in [
         "    name: sign\n",
-        "    needs: [build, tag-on-main, authenticode]\n",
+        "    needs: [build, release-gates, authenticode]\n",
         "startsWith(github.ref, 'refs/tags/v')",
         "needs.build.result == 'success'",
         "needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped'",
@@ -400,7 +433,7 @@ fn authenticode_signing_runs_only_on_tags_with_the_signpath_variable() {
     let authenticode = job(&workflow, "authenticode");
     let authenticode_header = header(&authenticode);
     for wanted in [
-        "    needs: [build, tag-on-main]\n",
+        "    needs: [build, release-gates]\n",
         "startsWith(github.ref, 'refs/tags/v')",
         SIGNPATH_ON,
         "    runs-on: windows-2025\n",
@@ -505,7 +538,8 @@ fn an_unsigned_build_still_publishes_with_a_notice() {
 fn jobs_after_signing_still_run_when_authenticode_is_skipped() {
     let workflow = workflow();
     for (name, needs) in [
-        ("release", &["zizmor", "build", "sign"][..]),
+        ("release", &["zizmor", "build", "release-gates", "sign"][..]),
+        ("smoke", &["build", "release"][..]),
         ("winget", &["build", "release"][..]),
     ] {
         let flat = collapse_whitespace(&job(&workflow, name));
@@ -830,7 +864,7 @@ fn release_job_runs_only_for_tags_with_release_permissions() {
     for permission in ["contents: write", "id-token: write", "attestations: write"] {
         assert!(release.contains(permission), "{permission}");
     }
-    assert!(release.contains("needs: [zizmor, build, sign]"));
+    assert!(release.contains("needs: [zizmor, build, release-gates, sign]"));
     assert!(
         release.contains("name: Dongleless-${{ needs.build.outputs.version }}-signed"),
         "the release publishes what the sign job signed: {release}"
@@ -861,8 +895,9 @@ fn release_requires_the_setup_its_signature_and_the_sbom_and_uploads_each_with_s
         "setup=\"Dongleless-Setup-$VERSION.exe\"",
         "signature=\"$setup.minisig\"",
         "sbom=\"dongleless-$VERSION.spdx.json\"",
-        "for file in \"$setup\" \"$signature\" \"$sbom\"; do",
-        "sha256sum -- \"$setup\" \"$signature\" \"$sbom\" > SHA256SUMS",
+        "latest=\"Dongleless-Setup.exe\"",
+        "for file in \"$setup\" \"$signature\" \"$sbom\" \"$latest\"; do",
+        "sha256sum -- \"$setup\" \"$signature\" \"$sbom\" \"$latest\" > SHA256SUMS",
     ] {
         assert!(sums.contains(wanted), "{wanted} is missing from {sums}");
     }
@@ -870,6 +905,7 @@ fn release_requires_the_setup_its_signature_and_the_sbom_and_uploads_each_with_s
     for asset in [
         "\"$ASSETS_DIR/Dongleless-Setup-$VERSION.exe\"",
         "\"$ASSETS_DIR/Dongleless-Setup-$VERSION.exe.minisig\"",
+        "\"$ASSETS_DIR/Dongleless-Setup.exe\"",
         "\"$ASSETS_DIR/SHA256SUMS\"",
         "\"$ASSETS_DIR/dongleless-$VERSION.spdx.json\"",
     ] {
@@ -1171,4 +1207,137 @@ fn the_installs_run_after_the_fresh_install_test_and_before_the_artifact_is_uplo
         .unwrap();
     let uploaded = build.find("actions/upload-artifact@").unwrap();
     assert!(fresh < upgrade && upgrade < non_ascii && non_ascii < uploaded);
+}
+
+#[test]
+fn the_release_uploads_the_same_setup_under_a_versionless_name() {
+    let release = job(&workflow(), "release");
+    let copy = collapse_whitespace(&step(&release, "Copy the setup to the versionless name"));
+    assert!(
+        copy.contains(
+            "run: cp -- \"$ASSETS_DIR/Dongleless-Setup-$VERSION.exe\" \"$ASSETS_DIR/Dongleless-Setup.exe\""
+        ),
+        "{copy}"
+    );
+    let steps = steps(&release);
+    let copied = steps
+        .iter()
+        .position(|step| step.starts_with("name: Copy the setup to the versionless name"))
+        .unwrap();
+    let summed = steps
+        .iter()
+        .position(|step| step.starts_with("name: Write SHA256SUMS"))
+        .unwrap();
+    assert!(copied < summed, "SHA256SUMS lists the versionless setup");
+}
+
+#[test]
+fn the_release_notes_start_with_the_changelog_section() {
+    let release = job(&workflow(), "release");
+    assert!(
+        steps(&release)
+            .iter()
+            .any(|step| step.contains("actions/download-artifact@")
+                && step.contains("name: release-notes")),
+        "{release}"
+    );
+    let notes = step(&release, "Write the release notes");
+    assert!(
+        notes.contains("SECTION_FILE: ${{ runner.temp }}/release-notes/changelog-section.md"),
+        "{notes}"
+    );
+    let flat = collapse_whitespace(&notes);
+    let order = [
+        "if [ ! -s \"$SECTION_FILE\" ]; then",
+        "exit 1",
+        "cat \"$SECTION_FILE\" > \"$NOTES_FILE\"",
+        "cat >> \"$NOTES_FILE\" <<NOTES",
+        "Download \\`Dongleless-Setup-$VERSION.exe\\` and run it.",
+        "## Verify the download",
+    ];
+    let mut from = 0;
+    for wanted in order {
+        let found = flat[from..]
+            .find(wanted)
+            .unwrap_or_else(|| panic!("{wanted} is missing or out of order in {flat}"));
+        from += found + wanted.len();
+    }
+}
+
+#[test]
+fn publishing_an_existing_release_again_only_warns() {
+    let release = job(&workflow(), "release");
+    let create = collapse_whitespace(&run_block_with(&release, "gh release create"));
+    let check =
+        "if gh release view \"$REF_NAME\" --repo \"$GITHUB_REPOSITORY\" > /dev/null 2>&1; then";
+    let warning = "echo \"::warning title=Release exists::";
+    for wanted in [check, warning, "exit 0"] {
+        assert!(create.contains(wanted), "{wanted} is missing from {create}");
+    }
+    assert!(create.find(check) < create.find("gh release create"));
+    assert!(create.contains("--latest"), "{create}");
+}
+
+#[test]
+fn the_smoke_job_checks_what_the_release_published() {
+    let workflow = workflow();
+    let smoke = job(&workflow, "smoke");
+    let smoke_header = header(&smoke);
+    for wanted in [
+        "    needs: [build, release]\n",
+        "startsWith(github.ref, 'refs/tags/v')",
+        "    runs-on: ubuntu-latest\n",
+        "    permissions:\n      contents: read\n      attestations: read\n",
+    ] {
+        assert!(
+            smoke_header.contains(wanted),
+            "{wanted} is missing from {smoke_header}"
+        );
+    }
+    assert!(!smoke.contains("secrets."), "{smoke}");
+    assert!(!smoke.contains("rust-cache"), "{smoke}");
+    let download = collapse_whitespace(&step(&smoke, "Download the published assets"));
+    for wanted in [
+        "if [ \"$VISIBILITY\" = \"public\" ]; then",
+        "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Dongleless-Setup.exe",
+        "gh release download \"$REF_NAME\" --repo \"$GITHUB_REPOSITORY\"",
+    ] {
+        assert!(
+            download.contains(wanted),
+            "{wanted} is missing from {download}"
+        );
+    }
+    let sums = collapse_whitespace(&step(&smoke, "Check SHA256SUMS"));
+    for wanted in [
+        "sha256sum -c SHA256SUMS",
+        "Dongleless-Setup.exe",
+        "cmp -- \"Dongleless-Setup-$VERSION.exe\" Dongleless-Setup.exe",
+        "cmp -- Dongleless-Setup.exe latest/Dongleless-Setup.exe",
+    ] {
+        assert!(sums.contains(wanted), "{wanted} is missing from {sums}");
+    }
+    let signature = step(&smoke, "Check the minisign signature");
+    assert!(
+        signature.contains(
+            "target/release/xtask verify-setup \"$RUNNER_TEMP/published/Dongleless-Setup-$VERSION.exe\" \"$VERSION\""
+        ),
+        "{signature}"
+    );
+    let attestation = step(&smoke, "Check the build provenance attestation");
+    assert!(
+        attestation.contains("if: github.event.repository.visibility == 'public'"),
+        "{attestation}"
+    );
+    assert!(
+        attestation.contains("gh attestation verify"),
+        "{attestation}"
+    );
+    let latest = collapse_whitespace(&step(&smoke, "Check that releases/latest is the new tag"));
+    for wanted in [
+        "gh api \"repos/$GITHUB_REPOSITORY/releases/latest\" --jq .tag_name",
+        "if [ \"$latest\" = \"$REF_NAME\" ]; then",
+        "exit 1",
+    ] {
+        assert!(latest.contains(wanted), "{wanted} is missing from {latest}");
+    }
 }

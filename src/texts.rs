@@ -16,7 +16,7 @@ pub enum LanguageSource {
     Windows,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Texts {
     messages: &'static [(&'static str, &'static str)],
 }
@@ -49,6 +49,13 @@ impl Texts {
                 },
                 |(_, value)| value,
             )
+    }
+
+    /// The texts for `choice`, or for the Windows display language when it is `None`.
+    pub fn for_choice(choice: Option<&str>) -> Self {
+        let languages = preferred_languages();
+        let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+        Self::for_tag(resolve(choice, &languages).0)
     }
 
     /// The texts for the user's Language choice, else their Windows display language.

@@ -11,3 +11,5 @@ welcome = Dongleless fonctionne à côté de l'horloge. Ouvrez maintenant Lovens
 welcome-overflow-hint = Sous Windows 11, l'icône peut être masquée sous ^ à côté de l'horloge. Faites-la glisser sur la barre des tâches.
 already-running-title = Dongleless est déjà en cours d'exécution
 already-running-body = Son icône est à côté de l'horloge ou sous ^.
+language = Langue
+language-windows = Comme Windows

@@ -11,3 +11,5 @@ welcome = Dongleless は時計の横で動作しています。Lovense Connect �
 welcome-overflow-hint = Windows 11 では、アイコンが時計の横の ^ に隠れていることがあります。タスク バーにドラッグできます。
 already-running-title = Dongleless はすでに実行中です
 already-running-body = アイコンは時計の横か ^ の中にあります。
+language = 言語
+language-windows = Windows と同じ

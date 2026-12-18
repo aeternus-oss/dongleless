@@ -11,3 +11,5 @@ welcome = Dongleless działa obok zegara. Teraz otwórz Lovense Connect.
 welcome-overflow-hint = W Windows 11 ikona może być ukryta pod ^ obok zegara. Możesz ją przeciągnąć na pasek zadań.
 already-running-title = Dongleless już działa
 already-running-body = Jego ikona jest obok zegara lub pod ^.
+language = Język
+language-windows = Taki jak w Windows

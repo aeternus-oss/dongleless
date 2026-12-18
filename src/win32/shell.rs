@@ -26,12 +26,12 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA,
-    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IsWindow, KillTimer, MB_ICONINFORMATION,
-    MB_OK, MB_SETFOREGROUND, MF_GRAYED, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_NULL, WM_TIMER, WNDCLASSEXW,
+    GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, HMENU, IsWindow, KillTimer,
+    MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_STRING, MSG,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SM_CXSMICON, SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NULL, WM_TIMER, WNDCLASSEXW,
 };
 use windows_sys::core::GUID;
 
@@ -50,6 +50,8 @@ const SECOND_INSTANCE_MESSAGE: &str = "Dongleless.SecondInstance";
 const RETRY_TIMER: usize = 1;
 const QUIT_ITEM: usize = 1;
 const UPDATE_ITEM: usize = 2;
+/// The id of the first Language submenu entry; the others follow it, above the ids before.
+const FIRST_LANGUAGE_ITEM: usize = 100;
 const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
 /// Where the Language choice is saved under HKEY_CURRENT_USER; Setup writes it too.
 const SETTINGS_KEY: &str = r"Software\Dongleless";
@@ -565,6 +567,29 @@ fn create_icon(image: &[u8]) -> Option<HICON> {
     (!icon.is_null()).then_some(icon)
 }
 
+/// Adds the Language submenu to `menu`, which destroys it along with itself.
+fn append_language_menu(menu: HMENU, texts: &Menu<'_>) {
+    // SAFETY: CreatePopupMenu takes nothing and returns a menu we own, or null.
+    let submenu = unsafe { CreatePopupMenu() };
+    if submenu.is_null() {
+        log::error!("{}", failure("Cannot create the Language menu"));
+        return;
+    }
+    for (id, language) in (FIRST_LANGUAGE_ITEM..).zip(texts.languages) {
+        let label = wide(language.label);
+        let check = if language.checked { MF_CHECKED } else { 0 };
+        // SAFETY: the menu is ours and the label is NUL-terminated; Windows copies it.
+        unsafe { AppendMenuW(submenu, MF_STRING | check, id, label.as_ptr()) };
+    }
+    let title = wide(texts.language_title);
+    // SAFETY: both menus are ours and the title is NUL-terminated.
+    if unsafe { AppendMenuW(menu, MF_POPUP, submenu as usize, title.as_ptr()) } == 0 {
+        log::error!("{}", failure("Cannot add the Language menu"));
+        // SAFETY: the submenu is ours and no menu took it.
+        unsafe { DestroyMenu(submenu) };
+    }
+}
+
 impl Shell for WindowShell<'_> {
     fn icon_size(&self) -> u32 {
         // SAFETY: both calls take plain values; the window is ours.
@@ -643,6 +668,7 @@ impl Shell for WindowShell<'_> {
             if let Some((text, flags)) = &update {
                 AppendMenuW(menu, *flags, UPDATE_ITEM, text.as_ptr());
             }
+            append_language_menu(menu, menu_texts);
             AppendMenuW(menu, MF_STRING, QUIT_ITEM, quit.as_ptr());
             if !anchored {
                 GetCursorPos(&mut cursor);
@@ -665,7 +691,11 @@ impl Shell for WindowShell<'_> {
         match usize::try_from(chosen) {
             Ok(QUIT_ITEM) => Some(Choice::Quit),
             Ok(UPDATE_ITEM) => Some(Choice::Update),
-            _ => None,
+            Ok(item) => item
+                .checked_sub(FIRST_LANGUAGE_ITEM)
+                .and_then(|index| menu_texts.languages.get(index))
+                .map(|language| Choice::Language(language.tag)),
+            Err(_) => None,
         }
     }
 }

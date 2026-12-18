@@ -55,3 +55,19 @@ Both READMEs SHALL start with download and run, keep hash checks optional, link 
 #### Scenario: Spanish reader
 - WHEN a reader follows README.es.md
 - THEN every step is in Spanish
+
+### Requirement: Language submenu in the tray
+Source: #101 S5
+The tray menu SHALL have a Language submenu just before Quit: "Same as Windows", then the 12 Locales by their own names, with the active entry checked.
+
+#### Scenario: No Language choice
+- WHEN the user opens the menu with no Language choice
+- THEN "Same as Windows" is checked
+
+### Requirement: Picking a language applies at once
+Source: #101 S6
+Picking a submenu entry SHALL save it as the Language choice ("Same as Windows" deletes the value), and the menu, tooltip and notifications SHALL switch at once.
+
+#### Scenario: Picking German
+- WHEN the user picks Deutsch
+- THEN the tooltip turns German without a restart

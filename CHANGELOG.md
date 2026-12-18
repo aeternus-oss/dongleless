@@ -4,6 +4,8 @@ All notable changes to Dongleless are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
 This version is easier to install, clearer about what it is doing and lighter on your PC.
 
 ### Added
@@ -34,4 +36,5 @@ This version is easier to install, clearer about what it is doing and lighter on
 
 Earlier versions are described on the [releases page](https://github.com/aeternus-oss/dongleless/releases).
 
-[Unreleased]: https://github.com/aeternus-oss/dongleless/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/aeternus-oss/dongleless/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/aeternus-oss/dongleless/compare/v0.5.0...v0.6.0

@@ -772,7 +772,18 @@ fn the_verified_setup_cannot_be_changed_and_still_starts() {
         "the setup opened for writing after it started"
     );
     drop(installed);
-    assert!(std::fs::OpenOptions::new().write(true).open(&setup).is_ok());
+    // Windows also refuses to write a program while it runs, so wait for it to exit.
+    let writable = (0..100).any(|_| {
+        let opened = std::fs::OpenOptions::new().write(true).open(&setup).is_ok();
+        if !opened {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        opened
+    });
+    assert!(
+        writable,
+        "the setup stayed locked after the handle was dropped"
+    );
 }
 
 #[test]

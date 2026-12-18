@@ -2,7 +2,9 @@
 
 pub mod changelog;
 pub mod gates;
+pub mod json;
 pub mod prep;
+pub mod settings;
 pub mod sign;
 pub mod size;
 

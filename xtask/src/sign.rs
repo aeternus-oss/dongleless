@@ -128,6 +128,27 @@ pub fn sign_setup(
     Ok(path)
 }
 
+/// Checks `setup` against the signature next to it as the program's updater does: signed by
+/// `public_key`, with the trusted comment of `version`.
+pub fn verify_setup(setup: &Path, version: &str, public_key: &str) -> Result<(), Error> {
+    check_version(version)?;
+    let bytes = fs::read(setup).map_err(|source| Error::Read {
+        path: setup.to_path_buf(),
+        source,
+    })?;
+    let signature_file = signature_path(setup);
+    let signature = fs::read_to_string(&signature_file).map_err(|source| Error::Read {
+        path: signature_file.clone(),
+        source,
+    })?;
+    verify_like_the_program(
+        &bytes,
+        &signature,
+        public_key,
+        &format!("version:{version}"),
+    )
+}
+
 /// Only stable versions are released, and the version must not escape the trusted comment.
 fn check_version(version: &str) -> Result<(), Error> {
     let parts: Vec<&str> = version.split('.').collect();

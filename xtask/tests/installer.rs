@@ -618,3 +618,25 @@ fn the_setup_and_its_uninstaller_are_signed_only_when_a_sign_tool_is_given() {
         "the tested setup is built without signing"
     );
 }
+
+#[test]
+fn a_silently_installed_copy_also_removes_the_language_choice_on_uninstall() {
+    let registry = section(&script(), "Registry");
+    let cleanup = registry
+        .iter()
+        .find(|entry| {
+            parameter(entry, "ValueName").as_deref() == Some("Language")
+                && parameter(entry, "Check").is_none()
+                && parameter(entry, "Tasks").is_none()
+        })
+        .expect("an entry every install processes, so the uninstaller always knows the value");
+    assert_eq!(
+        parameter(cleanup, "Subkey").as_deref(),
+        Some("Software\\Dongleless")
+    );
+    assert_eq!(parameter(cleanup, "ValueType").as_deref(), Some("none"));
+    assert_eq!(
+        parameter(cleanup, "Flags").as_deref(),
+        Some("uninsdeletevalue uninsdeletekeyifempty")
+    );
+}

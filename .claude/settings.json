@@ -1,1 +1,1 @@
-{"permissions":{"allow":["Bash(git status:*)","Bash(git log:*)","Bash(git diff:*)","Bash(cargo test:*)","Bash(cargo clippy:*)","Bash(cargo fmt --check:*)"],"deny":["Bash(git push origin main:*)","Bash(git push:* main)"]}}
+{"permissions":{"allow":["Bash(git status:*)","Bash(git log:*)","Bash(git diff:*)","Bash(cargo test:*)","Bash(cargo clippy:*)","Bash(cargo fmt --check:*)"],"deny":["Bash(git push * main)","Bash(git push * main *)","Bash(git push *:main)","Bash(git push *:main *)"]}}

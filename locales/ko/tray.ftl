@@ -11,3 +11,5 @@ welcome = Dongleless가 시계 옆에서 실행 중입니다. 이제 Lovense Con
 welcome-overflow-hint = Windows 11에서는 아이콘이 시계 옆 ^ 안에 숨겨져 있을 수 있습니다. 작업 표시줄로 끌어다 놓을 수 있습니다.
 already-running-title = Dongleless가 이미 실행 중입니다
 already-running-body = 시계 옆이나 ^ 안에서 아이콘을 찾으세요.
+language = 언어
+language-windows = Windows와 동일

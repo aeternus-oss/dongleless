@@ -11,3 +11,5 @@ welcome = O Dongleless está em execução ao lado do relógio. Agora abra o Lov
 welcome-overflow-hint = No Windows 11, o ícone pode ficar oculto em ^ ao lado do relógio. Você pode arrastá-lo para a barra de tarefas.
 already-running-title = O Dongleless já está em execução
 already-running-body = Procure o ícone ao lado do relógio ou em ^.
+language = Idioma
+language-windows = O mesmo do Windows

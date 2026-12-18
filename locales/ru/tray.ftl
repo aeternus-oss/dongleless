@@ -11,3 +11,5 @@ welcome = Dongleless работает рядом с часами. Теперь �
 welcome-overflow-hint = В Windows 11 значок может быть скрыт под ^ рядом с часами. Его можно перетащить на панель задач.
 already-running-title = Dongleless уже запущен
 already-running-body = Значок находится рядом с часами или под ^.
+language = Язык
+language-windows = Как в Windows

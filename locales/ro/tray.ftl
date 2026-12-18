@@ -11,3 +11,5 @@ welcome = Dongleless rulează lângă ceas. Acum deschide Lovense Connect.
 welcome-overflow-hint = În Windows 11, pictograma poate fi ascunsă sub ^ lângă ceas. O poți trage pe bara de activități.
 already-running-title = Dongleless rulează deja
 already-running-body = Găsești pictograma lângă ceas sau sub ^.
+language = Limbă
+language-windows = Ca în Windows

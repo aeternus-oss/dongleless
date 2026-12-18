@@ -10,3 +10,5 @@ welcome = Dongleless se está ejecutando junto al reloj. Ahora abre Lovense Conn
 welcome-overflow-hint = En Windows 11 el icono puede estar oculto en ^ junto al reloj. Puedes arrastrarlo a la barra de tareas.
 already-running-title = Dongleless ya se está ejecutando
 already-running-body = Busca su icono junto al reloj o en ^.
+language = Idioma
+language-windows = Igual que Windows

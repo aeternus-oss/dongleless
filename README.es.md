@@ -80,6 +80,8 @@ Dongleless habla inglés, español, portugués de Brasil, ruso, francés, alemá
 El icono sigue los idiomas para mostrar de Windows, en el orden en que Windows los lista: primero el idioma exacto (`pt-BR`), luego el idioma base (`pt`) y luego otra variante del mismo idioma (el portugués de Portugal recibe portugués de Brasil). El chino de China o de Singapur, o cualquier chino simplificado, recibe chino simplificado; las demás variantes de chino se omiten. Si nada coincide, usa inglés. Una frase que falte en una traducción se muestra en inglés.
 El instalador pregunta su idioma al empezar y muestra cada página en el idioma que elijas.
 
+Para cambiar el idioma del icono, haz clic en él, abre **Idioma** y elige uno. El menú, el mensaje del icono y sus notificaciones cambian al momento. **Igual que Windows** vuelve a seguir los idiomas para mostrar de Windows.
+
 Si algo falla, el registro está en `%LOCALAPPDATA%\Dongleless\dongleless.log`. Adjúntalo cuando informes de un problema.
 
 ## Comandos

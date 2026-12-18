@@ -11,3 +11,5 @@ welcome = Dongleless läuft jetzt neben der Uhr. Öffne jetzt Lovense Connect.
 welcome-overflow-hint = Unter Windows 11 kann das Symbol bei ^ neben der Uhr verborgen sein. Du kannst es auf die Taskleiste ziehen.
 already-running-title = Dongleless läuft bereits
 already-running-body = Das Symbol findest du neben der Uhr oder unter ^.
+language = Sprache
+language-windows = Wie Windows

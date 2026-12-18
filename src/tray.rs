@@ -15,6 +15,23 @@ pub const ICO_HEADER_BYTES: usize = 6 + 16;
 const BITMAP_HEADER_BYTES: u32 = 40;
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 
+/// The Locale tags in the order of the Language submenu, each with its own name, which is
+/// never translated.
+const LOCALE_NAMES: [(&str, &str); 12] = [
+    ("en", "English"),
+    ("es", "Español"),
+    ("pt-BR", "Português (Brasil)"),
+    ("ru", "Русский"),
+    ("fr", "Français"),
+    ("de", "Deutsch"),
+    ("ja", "日本語"),
+    ("it", "Italiano"),
+    ("pl", "Polski"),
+    ("ko", "한국어"),
+    ("zh-Hans", "简体中文"),
+    ("ro", "Română"),
+];
+
 const WM_CONTEXTMENU: u32 = 0x007b;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONUP: u32 = 0x0205;
@@ -63,11 +80,23 @@ pub enum UpdateItem<'a> {
     Running(&'a str),
 }
 
-/// What the menu shows: a disabled status line, the update line when there is one, and Quit.
+/// An entry of the Language submenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanguageItem<'a> {
+    /// The Locale tag, or `None` to follow Windows.
+    pub tag: Option<&'static str>,
+    pub label: &'a str,
+    pub checked: bool,
+}
+
+/// What the menu shows: a disabled status line, the update line when there is one, the
+/// Language submenu and Quit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Menu<'a> {
     pub status: &'a str,
     pub update: Option<UpdateItem<'a>>,
+    pub language_title: &'a str,
+    pub languages: &'a [LanguageItem<'a>],
     pub quit: &'a str,
 }
 
@@ -75,6 +104,8 @@ pub struct Menu<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Update,
+    /// A Language submenu entry, `None` being "Same as Windows".
+    Language(Option<&'static str>),
     Quit,
 }
 
@@ -83,6 +114,8 @@ pub enum Choice {
 pub enum Request {
     /// Download the update, install it and restart.
     Update,
+    /// Save the Language choice, `None` to follow Windows, and switch to it.
+    Language(Option<&'static str>),
     Quit,
 }
 
@@ -110,7 +143,9 @@ pub trait Shell {
 
 /// Methods take `&self` because the open menu keeps delivering events.
 pub struct Tray {
-    texts: Texts,
+    texts: Cell<Texts>,
+    /// The Language choice, `None` while Windows is followed.
+    chosen: Cell<Option<&'static str>>,
     state: Cell<State>,
     update: Cell<Update>,
     added: Cell<bool>,
@@ -120,12 +155,25 @@ pub struct Tray {
 impl Tray {
     pub fn new(texts: Texts) -> Self {
         Self {
-            texts,
+            texts: Cell::new(texts),
+            chosen: Cell::new(None),
             state: Cell::new(State::Waiting),
             update: Cell::new(Update::None),
             added: Cell::new(false),
             refused_adds: Cell::new(0),
         }
+    }
+
+    /// Switches the texts and checks `chosen` in the Language submenu; [`Event::Refresh`]
+    /// shows the new tooltip.
+    pub fn use_texts(&self, texts: Texts, chosen: Option<&'static str>) {
+        self.texts.set(texts);
+        self.chosen.set(chosen);
+    }
+
+    /// The texts in use now.
+    pub fn texts(&self) -> Texts {
+        self.texts.get()
     }
 
     /// Remembers the state; [`Event::Refresh`] shows it.
@@ -163,18 +211,33 @@ impl Tray {
     }
 
     fn open_menu(&self, shell: &mut dyn Shell) -> Option<Request> {
+        let texts = self.texts.get();
         let update = match self.update.get() {
             Update::None => None,
-            Update::Offered => Some(UpdateItem::Offered(self.texts.update_available())),
-            Update::Running => Some(UpdateItem::Running(self.texts.update_restart())),
+            Update::Offered => Some(UpdateItem::Offered(texts.update_available())),
+            Update::Running => Some(UpdateItem::Running(texts.update_restart())),
         };
+        let chosen = self.chosen.get();
+        let same_as_windows = (None, texts.get("language-windows"));
+        let locales = LOCALE_NAMES.map(|(tag, name)| (Some(tag), name));
+        let languages: Vec<LanguageItem<'_>> = std::iter::once(same_as_windows)
+            .chain(locales)
+            .map(|(tag, label)| LanguageItem {
+                tag,
+                label,
+                checked: tag == chosen,
+            })
+            .collect();
         let menu = Menu {
-            status: self.texts.state_text(self.state.get()),
+            status: texts.state_text(self.state.get()),
             update,
-            quit: self.texts.quit(),
+            language_title: texts.get("language"),
+            languages: &languages,
+            quit: texts.quit(),
         };
         match shell.pick(&menu)? {
             Choice::Quit => Some(Request::Quit),
+            Choice::Language(tag) => Some(Request::Language(tag)),
             Choice::Update if self.update.get() == Update::Offered => {
                 self.update.set(Update::Running);
                 Some(Request::Update)
@@ -210,7 +273,8 @@ impl Tray {
     fn show(&self, action: Action, shell: &mut dyn Shell) -> bool {
         let state = self.state.get();
         let icon = state_icon(state, shell.icon_size());
-        let tooltip = self.texts.state_text(state);
+        let texts = self.texts.get();
+        let tooltip = texts.state_text(state);
         shell.show_icon(action, &icon[ICO_HEADER_BYTES..], tooltip)
     }
 }

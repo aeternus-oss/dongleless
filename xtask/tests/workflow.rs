@@ -215,49 +215,358 @@ fn step(job: &str, name: &str) -> String {
     rest.split("\n      - ").next().unwrap().to_string()
 }
 
+/// The part of a job before its `steps:`.
+fn header(job: &str) -> String {
+    let (header, _) = job.split_once("    steps:\n").expect("the job has steps");
+    header.to_string()
+}
+
+const SIGNPATH_ON: &str = "vars.SIGNPATH_ORGANIZATION_ID != ''";
+const SIGNPATH_OFF: &str = "vars.SIGNPATH_ORGANIZATION_ID == ''";
+
 #[test]
-fn a_tag_signs_the_setup_with_the_programs_minisign_key_or_fails() {
-    let workflow = workflow();
-    let build = job(&workflow, "build");
-    let signing = step(&build, "Sign the setup with minisign");
-    assert!(
-        signing.contains("        if: startsWith(github.ref, 'refs/tags/v')\n"),
-        "{signing}"
-    );
-    assert!(
-        signing.contains("MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}"),
-        "{signing}"
-    );
-    assert!(
-        signing.contains("MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}"),
-        "{signing}"
-    );
-    let flat = collapse_whitespace(&signing);
-    for wanted in [
-        "if ([string]::IsNullOrWhiteSpace($env:MINISIGN_KEY)) { throw",
-        "cargo run --locked -p xtask -- sign-setup \"dist/Dongleless-Setup-$env:APP_VERSION.exe\" $env:APP_VERSION",
-        "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-        "Test-Path \"dist/Dongleless-Setup-$env:APP_VERSION.exe.minisig\"",
+fn the_build_job_holds_no_release_key_and_signs_nothing() {
+    let build = job(&workflow(), "build");
+    for forbidden in [
+        "secrets.",
+        "sign-setup",
+        "MINISIGN",
+        "environment:",
+        "signpath/",
     ] {
-        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+        assert!(
+            !build.contains(forbidden),
+            "{forbidden} is in the build job"
+        );
     }
-    let tested = build.find("/VERYSILENT").unwrap();
-    let signed = build.find("sign-setup").unwrap();
-    let uploaded = build.find("actions/upload-artifact").unwrap();
-    assert!(tested < signed && signed < uploaded);
 }
 
 #[test]
-fn secrets_reach_only_the_signing_step_and_the_winget_job() {
+fn a_tag_whose_commit_is_not_on_main_fails_before_signing() {
     let workflow = workflow();
-    let signing = step(&job(&workflow, "build"), "Sign the setup with minisign");
+    let gate = job(&workflow, "tag-on-main");
+    let gate_header = header(&gate);
+    assert!(
+        gate_header.contains("    if: startsWith(github.ref, 'refs/tags/v')\n"),
+        "{gate_header}"
+    );
+    assert!(
+        collapse_whitespace(&gate_header).contains("permissions: contents: read"),
+        "{gate_header}"
+    );
+    assert!(!gate.contains("secrets."), "{gate}");
+    let check = step(&gate, "Check that the tagged commit is on main");
+    assert!(check.contains("COMMIT: ${{ github.sha }}"), "{check}");
+    assert!(check.contains("GH_TOKEN: ${{ github.token }}"), "{check}");
+    let flat = collapse_whitespace(&check);
+    for wanted in [
+        "gh api \"repos/$REPOSITORY/compare/$COMMIT...main\" --jq .status",
+        "identical|ahead)",
+        "exit 1",
+    ] {
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+    }
+    for signer in ["sign", "authenticode"] {
+        let signer_header = header(&job(&workflow, signer));
+        assert!(
+            signer_header.contains("tag-on-main"),
+            "{signer} does not wait for the tag check: {signer_header}"
+        );
+    }
+    assert!(
+        header(&job(&workflow, "sign")).contains("needs.tag-on-main.result == 'success'"),
+        "the sign job runs only after a passed tag check"
+    );
+}
+
+#[test]
+fn the_sign_job_runs_on_tags_in_the_release_environment_without_a_cache() {
+    let workflow = workflow();
+    let sign = job(&workflow, "sign");
+    let sign_header = header(&sign);
+    for wanted in [
+        "    name: sign\n",
+        "    needs: [build, tag-on-main, authenticode]\n",
+        "startsWith(github.ref, 'refs/tags/v')",
+        "needs.build.result == 'success'",
+        "needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped'",
+        "    runs-on: ubuntu-latest\n",
+        "    environment: release\n",
+        "    permissions:\n      contents: read\n",
+    ] {
+        assert!(
+            sign_header.contains(wanted),
+            "{wanted} is missing from {sign_header}"
+        );
+    }
+    for forbidden in ["rust-cache", "actions/cache", "cargo run", "write"] {
+        assert!(!sign.contains(forbidden), "{forbidden} is in the sign job");
+    }
+}
+
+#[test]
+fn the_sign_job_builds_its_signer_before_it_reads_the_key_and_never_runs_the_build_output() {
+    let sign = job(&workflow(), "sign");
+    let steps = steps(&sign);
+    let key_steps: Vec<usize> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.contains("secrets."))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(key_steps.len(), 1, "one step reads the key: {sign}");
+    let key_step = key_steps[0];
+    let signing = &steps[key_step];
+    assert!(
+        signing.starts_with("name: Sign the setup with minisign\n"),
+        "{signing}"
+    );
+    for wanted in [
+        "MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}",
+        "MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}",
+    ] {
+        assert!(
+            signing.contains(wanted),
+            "{wanted} is missing from {signing}"
+        );
+    }
+    let flat = collapse_whitespace(signing);
+    for wanted in [
+        "if [ -z \"$MINISIGN_KEY\" ]; then",
+        "target/release/xtask sign-setup \"$setup\" \"$APP_VERSION\"",
+        "test -f \"$setup.minisig\"",
+    ] {
+        assert!(flat.contains(wanted), "{wanted} is missing from {flat}");
+    }
+    assert!(!flat.contains("cargo"), "{flat}");
+    let position = |needle: &str| {
+        steps
+            .iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("no step contains {needle}"))
+    };
+    let checkout = position("actions/checkout@");
+    let built = position("run: cargo build --locked --release -p xtask");
+    let downloaded = position("actions/download-artifact@");
+    assert!(checkout < built && built < downloaded && downloaded < key_step);
+    assert!(
+        steps[checkout].contains("persist-credentials: false"),
+        "{}",
+        steps[checkout]
+    );
+    assert!(
+        !steps[checkout].contains("ref:"),
+        "the tagged commit is checked out"
+    );
+    for step in &steps[downloaded..] {
+        for runs in ["Start-Process", "chmod", "Invoke-Item"] {
+            assert!(!step.contains(runs), "{runs} runs the build output: {step}");
+        }
+    }
+    let uploaded = position("actions/upload-artifact@");
+    assert!(key_step < uploaded);
+    assert!(
+        steps[uploaded].contains("name: Dongleless-${{ needs.build.outputs.version }}-signed"),
+        "{}",
+        steps[uploaded]
+    );
+}
+
+#[test]
+fn secrets_reach_only_the_signing_steps_and_the_winget_job() {
+    let workflow = workflow();
+    let signing = step(&job(&workflow, "sign"), "Sign the setup with minisign");
+    let authenticode = job(&workflow, "authenticode");
     let winget = job(&workflow, "winget");
     assert_eq!(
         workflow.matches("secrets.").count(),
-        signing.matches("secrets.").count() + winget.matches("secrets.").count()
+        signing.matches("secrets.").count()
+            + authenticode.matches("secrets.").count()
+            + winget.matches("secrets.").count()
+    );
+    assert_eq!(signing.matches("secrets.").count(), 2, "{signing}");
+    assert_eq!(
+        authenticode.matches("secrets.SIGNPATH_API_TOKEN").count(),
+        authenticode.matches("secrets.").count(),
+        "{authenticode}"
     );
     assert_eq!(winget.matches("secrets.").count(), 1, "{winget}");
     assert!(!workflow.contains("secrets: inherit"));
+}
+
+#[test]
+fn authenticode_signing_runs_only_on_tags_with_the_signpath_variable() {
+    let workflow = workflow();
+    let authenticode = job(&workflow, "authenticode");
+    let authenticode_header = header(&authenticode);
+    for wanted in [
+        "    needs: [build, tag-on-main]\n",
+        "startsWith(github.ref, 'refs/tags/v')",
+        SIGNPATH_ON,
+        "    runs-on: windows-2025\n",
+        "    environment: release\n",
+        "      contents: read\n",
+        "      actions: read\n",
+    ] {
+        assert!(
+            authenticode_header.contains(wanted),
+            "{wanted} is missing from {authenticode_header}"
+        );
+    }
+    assert!(
+        !authenticode_header.contains("write"),
+        "{authenticode_header}"
+    );
+    let build = job(&workflow, "build");
+    let program = steps(&build)
+        .into_iter()
+        .find(|step| step.contains("-program"))
+        .expect("the build job hands the program to SignPath");
+    assert!(
+        program.contains(&format!(
+            "if: startsWith(github.ref, 'refs/tags/v') && {SIGNPATH_ON}"
+        )),
+        "{program}"
+    );
+    let sign = job(&workflow, "sign");
+    let signed_setup = steps(&sign)
+        .into_iter()
+        .find(|step| step.contains("-authenticode"))
+        .expect("the sign job takes the Authenticode signed setup");
+    assert!(signed_setup.contains(SIGNPATH_ON), "{signed_setup}");
+}
+
+#[test]
+fn signpath_signs_the_program_and_its_uninstaller_then_the_setup() {
+    let authenticode = job(&workflow(), "authenticode");
+    let requests: Vec<String> = steps(&authenticode)
+        .into_iter()
+        .filter(|step| step.contains("signpath/github-action-submit-signing-request@"))
+        .collect();
+    assert_eq!(requests.len(), 2, "{authenticode}");
+    for (request, configuration) in requests.iter().zip(["program", "setup"]) {
+        for wanted in [
+            "api-token: ${{ secrets.SIGNPATH_API_TOKEN }}",
+            "organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}",
+            "wait-for-completion: true",
+            &format!("artifact-configuration-slug: {configuration}"),
+        ] {
+            assert!(
+                request.contains(wanted),
+                "{wanted} is missing from {request}"
+            );
+        }
+    }
+    let flat = collapse_whitespace(&authenticode);
+    let order = [
+        "$env:UNINSTALLER_SIGN_MODE = 'collect'",
+        "/DSignTool=uninstaller",
+        "artifact-configuration-slug: program",
+        "$env:UNINSTALLER_SIGN_MODE = 'signed'",
+        "\"/DProgramExe=",
+        "artifact-configuration-slug: setup",
+        "Get-AuthenticodeSignature",
+        "name: Dongleless-${{ needs.build.outputs.version }}-authenticode",
+    ];
+    let mut from = 0;
+    for wanted in order {
+        let found = flat[from..]
+            .find(wanted)
+            .unwrap_or_else(|| panic!("{wanted} is missing or out of order in {flat}"));
+        from += found + wanted.len();
+    }
+    assert!(flat.contains("-ne 'Valid'"), "{flat}");
+}
+
+#[test]
+fn an_unsigned_build_still_publishes_with_a_notice() {
+    let workflow = workflow();
+    let sign = job(&workflow, "sign");
+    let notice = steps(&sign)
+        .into_iter()
+        .find(|step| step.contains(SIGNPATH_OFF))
+        .expect("a step notes the unsigned build");
+    let flat = collapse_whitespace(&notice);
+    assert!(flat.contains("::notice title=Unsigned build::"), "{flat}");
+    assert!(!flat.contains("exit 1"), "{flat}");
+    let release = job(&workflow, "release");
+    let code: Vec<&str> = release
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    assert!(
+        !code.iter().any(|line| line.contains("authenticode")),
+        "{release}"
+    );
+    assert!(!release.contains("SIGNPATH"), "{release}");
+}
+
+#[test]
+fn jobs_after_signing_still_run_when_authenticode_is_skipped() {
+    let workflow = workflow();
+    for (name, needs) in [
+        ("release", &["zizmor", "build", "sign"][..]),
+        ("winget", &["build", "release"][..]),
+    ] {
+        let flat = collapse_whitespace(&job(&workflow, name));
+        assert!(flat.contains("if: ${{ !cancelled() &&"), "{flat}");
+        for need in needs {
+            let check = format!("needs.{need}.result == 'success'");
+            assert!(flat.contains(&check), "{name} misses {check}: {flat}");
+        }
+    }
+}
+
+#[test]
+fn the_tag_ruleset_blocks_moving_and_deleting_release_tags() {
+    let ruleset = collapse_whitespace(&read(".github/rulesets/tags.json"));
+    for wanted in [
+        "\"target\": \"tag\"",
+        "\"enforcement\": \"active\"",
+        "\"include\": [\"refs/tags/v*\"]",
+        "\"bypass_actors\": []",
+        "{ \"type\": \"update\" }",
+        "{ \"type\": \"deletion\" }",
+        "{ \"type\": \"non_fast_forward\" }",
+    ] {
+        assert!(
+            ruleset.contains(wanted),
+            "{wanted} is missing from {ruleset}"
+        );
+    }
+}
+
+#[test]
+fn the_docs_say_how_to_apply_the_tag_ruleset_the_environment_and_immutable_releases() {
+    let runbook = collapse_whitespace(&read("docs/publishing.md"));
+    for wanted in [
+        "gh api --method POST repos/aeternus-oss/dongleless/rulesets --input .github/rulesets/tags.json",
+        "gh api --method PUT repos/aeternus-oss/dongleless/immutable-releases",
+        "docs/signing.md",
+    ] {
+        assert!(
+            runbook.contains(wanted),
+            "{wanted} is missing from {runbook}"
+        );
+    }
+    let signing = collapse_whitespace(&read("docs/signing.md"));
+    for wanted in [
+        "SignPath Foundation",
+        "SIGNPATH_ORGANIZATION_ID",
+        "SIGNPATH_API_TOKEN",
+        "gh variable set SIGNPATH_ORGANIZATION_ID",
+        "gh secret set SIGNPATH_API_TOKEN --env release",
+        "gh secret set MINISIGN_KEY --env release",
+        "repos/aeternus-oss/dongleless/environments/release",
+        "Certum",
+        "unsigned build",
+        "<artifact-configuration",
+    ] {
+        assert!(
+            signing.contains(wanted),
+            "{wanted} is missing from docs/signing.md"
+        );
+    }
 }
 
 /// The steps of a job, each from its `- ` line up to the next.
@@ -277,7 +586,7 @@ fn the_winget_job_runs_after_the_release_on_tags_with_read_access_only() {
         .expect("the job has steps");
     assert!(header.contains("    needs: [build, release]\n"), "{header}");
     assert!(
-        header.contains("    if: startsWith(github.ref, 'refs/tags/v')\n"),
+        header.contains("startsWith(github.ref, 'refs/tags/v') &&"),
         "{header}"
     );
     assert!(header.contains("    runs-on: ubuntu-latest\n"), "{header}");
@@ -517,11 +826,15 @@ fn the_build_job_publishes_nothing() {
 fn release_job_runs_only_for_tags_with_release_permissions() {
     let workflow = workflow();
     let release = job(&workflow, "release");
-    assert!(release.contains("if: startsWith(github.ref, 'refs/tags/v')"));
+    assert!(release.contains("startsWith(github.ref, 'refs/tags/v') &&"));
     for permission in ["contents: write", "id-token: write", "attestations: write"] {
         assert!(release.contains(permission), "{permission}");
     }
-    assert!(release.contains("needs: [zizmor, build]"));
+    assert!(release.contains("needs: [zizmor, build, sign]"));
+    assert!(
+        release.contains("name: Dongleless-${{ needs.build.outputs.version }}-signed"),
+        "the release publishes what the sign job signed: {release}"
+    );
     assert!(!run_blocks(&workflow).join("\n").contains("github.ref_name"));
     assert!(workflow.contains("REF_NAME: ${{ github.ref_name }}"));
 }
@@ -845,7 +1158,7 @@ fn ci_installs_into_a_non_ascii_folder_runs_the_version_and_uninstalls() {
 }
 
 #[test]
-fn the_installs_run_after_the_fresh_install_test_and_before_signing() {
+fn the_installs_run_after_the_fresh_install_test_and_before_the_artifact_is_uploaded() {
     let build = job(&workflow(), "build");
     let fresh = build
         .find("- name: Install, run and uninstall the setup")
@@ -856,6 +1169,6 @@ fn the_installs_run_after_the_fresh_install_test_and_before_signing() {
     let non_ascii = build
         .find("- name: Install into a folder with non-ASCII characters")
         .unwrap();
-    let signed = build.find("sign-setup").unwrap();
-    assert!(fresh < upgrade && upgrade < non_ascii && non_ascii < signed);
+    let uploaded = build.find("actions/upload-artifact@").unwrap();
+    assert!(fresh < upgrade && upgrade < non_ascii && non_ascii < uploaded);
 }

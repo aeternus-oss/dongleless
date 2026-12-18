@@ -357,21 +357,6 @@ jobs:
           if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
           if (Test-Path -LiteralPath $installed) { throw "The uninstaller left $installed" }
 
-      # A release setup is always signed: a tag without the signing secret fails here. The
-      # trusted comment binds the version, and the key must be the one the program embeds.
-      - name: Sign the setup with minisign
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        env:
-          APP_VERSION: ${{ steps.version.outputs.value }}
-          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:MINISIGN_KEY)) { throw 'The MINISIGN_KEY secret is missing: a release setup must be signed' }
-          cargo run --locked -p xtask -- sign-setup "dist/Dongleless-Setup-$env:APP_VERSION.exe" $env:APP_VERSION
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe.minisig")) { throw 'The signature was not written' }
-
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
@@ -402,10 +387,239 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # The authenticode job sends this copy of the program to SignPath.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: Dongleless-${{ steps.version.outputs.value }}-program
+          path: target/x86_64-pc-windows-msvc/release/Dongleless.exe
+          if-no-files-found: error
+
+  # Only a commit that is already on main is signed: a tag on any other commit stops here.
+  tag-on-main:
+    name: tag on main
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check that the tagged commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          status=$(gh api "repos/$REPOSITORY/compare/$COMMIT...main" --jq .status)
+          case "$status" in
+            identical|ahead)
+              echo "$COMMIT is on main"
+              ;;
+            *)
+              echo "::error::The tag points to $COMMIT, which is not on main (compare status: $status)"
+              exit 1
+              ;;
+          esac
+
+  # Authenticode through SignPath, only once the repository variable SIGNPATH_ORGANIZATION_ID
+  # exists (docs/signing.md). Inno Setup signs its uninstaller while it compiles, so a first
+  # ISCC run only collects the unsigned uninstaller; SignPath signs it with the program, and a
+  # second run packs both into the setup, which SignPath then signs as well.
+  authenticode:
+    name: Sign the program and the setup with SignPath
+    needs: [build, tag-on-main]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    env:
+      APP_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-program
+          path: ${{ runner.temp }}/authenticode/unsigned
+
+      - name: Fetch, verify and install Inno Setup 7
+        shell: pwsh
+        run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
+
+      # ISCC runs this sign tool on the uninstaller and on the finished setup. It copies the
+      # uninstaller out in collect mode and puts the SignPath signed one back in signed mode;
+      # it leaves the setup alone, which SignPath signs afterwards.
+      - name: Write the uninstaller sign tool
+        shell: pwsh
+        run: |
+          $tool = @'
+          param([string] $File)
+          if ((Split-Path -Leaf $File) -notlike 'uninst*') { exit 0 }
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          if ($env:UNINSTALLER_SIGN_MODE -eq 'collect') {
+            Copy-Item -LiteralPath $File -Destination (Join-Path $folder 'unsigned\Uninstaller.exe') -Force
+          } elseif ($env:UNINSTALLER_SIGN_MODE -eq 'signed') {
+            Copy-Item -LiteralPath (Join-Path $folder 'signed\Uninstaller.exe') -Destination $File -Force
+          } else {
+            throw "Unknown UNINSTALLER_SIGN_MODE '$env:UNINSTALLER_SIGN_MODE'"
+          }
+          '@
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1') -Value $tool -Encoding utf8
+
+      # ISCC stops after the sign tool because the uninstaller it collects has no signature yet.
+      - name: Collect the unsigned uninstaller
+        shell: pwsh
+        run: |
+          $env:UNINSTALLER_SIGN_MODE = 'collect'
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $tool = Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1'
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" "/DProgramExe=$folder\unsigned\Dongleless.exe" /DSignTool=uninstaller "/Suninstaller=pwsh -NoProfile -NonInteractive -File `$q$tool`$q `$f" "/O$folder\collect" installer/dongleless.iss
+          if (-not (Test-Path (Join-Path $folder 'unsigned\Uninstaller.exe'))) { throw 'ISCC did not hand over the uninstaller' }
+          exit 0
+
+      - id: unsigned-program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-unsigned-program
+          path: ${{ runner.temp }}/authenticode/unsigned/
+          if-no-files-found: error
+
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: dongleless
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.unsigned-program.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/authenticode/signed
+
+      - name: Build the setup from the signed program and uninstaller
+        shell: pwsh
+        run: |
+          $env:UNINSTALLER_SIGN_MODE = 'signed'
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $tool = Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1'
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" "/DProgramExe=$folder\signed\Dongleless.exe" /DSignTool=uninstaller "/Suninstaller=pwsh -NoProfile -NonInteractive -File `$q$tool`$q `$f" installer/dongleless.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe")) { throw 'ISCC did not write the setup' }
+
+      - id: unsigned-setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-unsigned-setup
+          path: dist/Dongleless-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: dongleless
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/authenticode/signed-setup
+
+      - name: Check the Authenticode signatures
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $files = @(
+            (Join-Path $folder 'signed\Dongleless.exe'),
+            (Join-Path $folder 'signed\Uninstaller.exe'),
+            (Join-Path $folder "signed-setup\Dongleless-Setup-$env:APP_VERSION.exe")
+          )
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            Write-Output "$file $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "$file has no valid Authenticode signature: $($signature.StatusMessage)" }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-authenticode
+          path: ${{ runner.temp }}/authenticode/signed-setup/Dongleless-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+
+  # The minisign key lives in the protected release environment and reaches one step only.
+  # The signer is xtask from the tagged commit, which tag-on-main found on main, built here
+  # without any cache before the key step; nothing the build job made is ever run here.
+  sign:
+    name: sign
+    needs: [build, tag-on-main, authenticode]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.tag-on-main.result == 'success' && (needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    env:
+      APP_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the signer
+        run: cargo build --locked --release -p xtask
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-authenticode
+          path: ${{ runner.temp }}/authenticode
+
+      - name: Use the Authenticode signed setup
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: mv -f "$RUNNER_TEMP/authenticode/Dongleless-Setup-$APP_VERSION.exe" "$RUNNER_TEMP/assets/Dongleless-Setup-$APP_VERSION.exe"
+
+      - name: Note an unsigned build
+        if: vars.SIGNPATH_ORGANIZATION_ID == ''
+        run: echo "::notice title=Unsigned build::SIGNPATH_ORGANIZATION_ID is not set, so the program and the setup of this release carry no Authenticode signature. docs/signing.md turns signing on."
+
+      # A release setup is always signed: a tag without the secret fails here. The trusted
+      # comment binds the version, and the key must be the one src/update.rs embeds.
+      - name: Sign the setup with minisign
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "$MINISIGN_KEY" ]; then
+            echo "::error::The MINISIGN_KEY secret of the release environment is missing: a release setup must be signed"
+            exit 1
+          fi
+          setup="$RUNNER_TEMP/assets/Dongleless-Setup-$APP_VERSION.exe"
+          target/release/xtask sign-setup "$setup" "$APP_VERSION"
+          test -f "$setup.minisig" || { echo "::error::The signature was not written"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-signed
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+
   release:
     name: Publish the release
-    needs: [zizmor, build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [zizmor, build, sign]
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.zizmor.result == 'success' && needs.build.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -415,7 +629,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Dongleless-${{ needs.build.outputs.version }}
+          name: Dongleless-${{ needs.build.outputs.version }}-signed
           path: ${{ runner.temp }}/assets
 
       # SHA256SUMS covers every file the release uploads.
@@ -499,7 +713,9 @@ jobs:
   winget:
     name: Submit to winget
     needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

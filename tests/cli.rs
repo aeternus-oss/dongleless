@@ -40,3 +40,19 @@ fn quit_succeeds_when_nothing_runs() {
         .expect("the binary starts");
     assert!(output.status.success());
 }
+
+/// A windows-subsystem program prints nothing to the shell that started it
+/// unless it attaches to that console first, which only Windows can show.
+#[test]
+fn every_printing_command_attaches_to_the_parent_console_first() {
+    let main = include_str!("../src/main.rs");
+    let dispatch = main
+        .split("fn dispatch(")
+        .nth(1)
+        .and_then(|rest| rest.split("fn attach_console()").next())
+        .expect("dispatch precedes attach_console in main.rs");
+    let printed = dispatch.matches("println!(").count();
+    let attached = dispatch.matches("attach_console();").count();
+    assert!(printed > 0);
+    assert_eq!(attached, printed, "{dispatch}");
+}

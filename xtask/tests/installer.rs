@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::{collapse_whitespace, read, root};
+use support::{collapse_whitespace, job, read, root};
 
 const SCRIPT: &str = "installer/dongleless.iss";
 const ROMANIAN: &str = "installer/Languages/Romanian.isl";
@@ -519,4 +519,51 @@ fn inno_setup_installs_for_the_current_user() {
     let fetch = read("installer/fetch-innosetup.ps1");
     assert!(fetch.contains("'/CURRENTUSER'"), "{fetch}");
     assert!(!fetch.contains("/ALLUSERS"), "{fetch}");
+}
+
+#[test]
+fn the_setup_shows_the_program_icon() {
+    let script = script();
+    assert_eq!(
+        setup_directive(&script, "SetupIconFile"),
+        "..\\assets\\dongleless.ico"
+    );
+    assert!(root().join("assets/dongleless.ico").is_file());
+}
+
+/// The lines between `#ifdef <name>` and its `#endif`.
+fn ifdef_block(script: &str, name: &str) -> Vec<String> {
+    let opening = format!("#ifdef {name}");
+    script
+        .lines()
+        .skip_while(|line| line.trim() != opening)
+        .skip(1)
+        .take_while(|line| line.trim() != "#endif")
+        .map(str::trim)
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_setup_and_its_uninstaller_are_signed_only_when_a_sign_tool_is_given() {
+    let script = script();
+    let block = ifdef_block(&script, "SignTool");
+    for wanted in ["SignTool={#SignTool}", "SignedUninstaller=yes"] {
+        assert!(
+            block.iter().any(|line| line == wanted),
+            "{wanted} is missing from the #ifdef SignTool block: {block:?}"
+        );
+    }
+    let outside: Vec<&str> = script
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("SignTool=") || line.contains("SignedUninstaller")
+        })
+        .collect();
+    assert_eq!(outside.len(), 2, "{outside:?}");
+    let workflow = support::workflow();
+    assert!(
+        !job(&workflow, "build").contains("/DSignTool"),
+        "the tested setup is built without signing"
+    );
 }

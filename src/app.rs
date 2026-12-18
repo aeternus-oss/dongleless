@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::cdp::{Debugger, DebuggerError};
 use crate::connect::{Clock, ConnectController, ConnectProcess, ConnectProcesses, State};
 use crate::texts::Texts;
+use crate::tray::Shell;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// A Ready Connect needs less attention, which spares the battery.
@@ -210,6 +211,46 @@ pub fn claim_single_instance(create_mutex: impl FnOnce(&str) -> (bool, u32)) -> 
         )));
     }
     Ok(error != ERROR_ALREADY_EXISTS)
+}
+
+/// Tells the user, from the running icon, that Dongleless already runs and where its icon is.
+pub fn notify_already_running(texts: &Texts, shell: &mut dyn Shell) {
+    let title = texts.get("already-running-title");
+    let body = texts.get("already-running-body");
+    if !shell.notify(title, body) {
+        log::warn!("Cannot show that Dongleless is already running");
+    }
+}
+
+/// How often a second Dongleless tries to reach the running tray, whose window may still be
+/// starting, and how long it waits between tries.
+pub const ANNOUNCE_ATTEMPTS: u32 = 10;
+pub const ANNOUNCE_PAUSE: Duration = Duration::from_millis(300);
+
+/// Calls `announce` up to `attempts` times, `pause` apart, until it reaches the running tray.
+pub fn tell_running_tray(
+    mut announce: impl FnMut() -> bool,
+    attempts: u32,
+    pause: Duration,
+) -> bool {
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(pause);
+        }
+        if announce() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The welcome message, with where Windows 11 may hide the icon.
+pub fn welcome_text(texts: &Texts) -> String {
+    format!(
+        "{}\n\n{}",
+        texts.welcome(),
+        texts.get("welcome-overflow-hint")
+    )
 }
 
 /// A tray of this user that may already be running.
@@ -471,7 +512,18 @@ pub fn utc_time(seconds: u64) -> String {
 pub fn run(texts: &Texts, welcome: bool) -> i32 {
     match claim_single_instance(crate::win32::shell::create_mutex) {
         Ok(true) => {}
-        Ok(false) => return 0,
+        Ok(false) => {
+            let tray = crate::win32::shell::WindowsTray;
+            let told = tell_running_tray(
+                || tray.announce_second_instance(),
+                ANNOUNCE_ATTEMPTS,
+                ANNOUNCE_PAUSE,
+            );
+            if !told {
+                eprintln!("Dongleless is already running");
+            }
+            return 0;
+        }
         Err(error) => {
             eprintln!("{error}");
             return 1;
@@ -546,6 +598,9 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
                 }
             }
         }
+        if event == Event::SecondInstance {
+            notify_already_running(texts, shell);
+        }
         match tray.handle(event, shell) {
             // A watcher that is gone has already asked the window to stop.
             Some(Request::Quit) => {
@@ -592,7 +647,7 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
 /// Shows the welcome message on a thread of its own, so the tray works meanwhile.
 #[cfg(windows)]
 fn show_welcome(texts: &Texts) {
-    let (title, text) = (texts.welcome_title().to_owned(), texts.welcome().to_owned());
+    let (title, text) = (texts.welcome_title().to_owned(), welcome_text(texts));
     let shown =
         std::thread::Builder::new().spawn(move || crate::win32::shell::show_message(&title, &text));
     if let Err(error) = shown {
@@ -606,7 +661,7 @@ fn check_for_updates(
     poster: crate::win32::shell::Poster,
     notices: std::sync::mpsc::Sender<Notice>,
 ) -> Option<std::sync::mpsc::Sender<()>> {
-    use crate::update::{CHECK_INTERVAL, Checker, GithubReleases, current_version, watch};
+    use crate::update::{Checker, GithubReleases, Schedule, current_version, watch};
 
     let Some(folder) = data_folder() else {
         log::info!("Updates are off: LOCALAPPDATA is not set");
@@ -617,7 +672,8 @@ fn check_for_updates(
     let (stop_sender, stop) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().spawn(move || {
         let checker = Checker::new(GithubReleases::new(), current_version(), folder);
-        watch(&checker, &stop, CHECK_INTERVAL, |newest| {
+        let wait = |delay| stop.recv_timeout(delay) == Err(RecvTimeoutError::Timeout);
+        watch(&checker, &Schedule::STANDARD, wait, |newest| {
             log::info!("Dongleless {newest} is available");
             if notices.send(Notice::UpdateFound).is_ok() {
                 poster.refresh();
@@ -654,7 +710,9 @@ fn start_update(
             return;
         };
         match crate::update::install_update(&folder) {
-            Ok(version) => {
+            Ok(installed) => {
+                // The setup stays locked against changes until this process exits.
+                let version = installed.keep_until_exit();
                 log::info!("The setup of Dongleless {version} is running");
                 // A watcher that is gone has already asked the window to stop.
                 let _ = quit.send(());

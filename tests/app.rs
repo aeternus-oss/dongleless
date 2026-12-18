@@ -6,11 +6,14 @@ use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
 use dongleless::app::{
-    INSTANCE_MUTEX, LogFile, Logger, Program, TracedConnect, claim_single_instance, poll_interval,
-    startup_line, utc_time, watch,
+    INSTANCE_MUTEX, LogFile, Logger, Program, TracedConnect, claim_single_instance,
+    notify_already_running, poll_interval, startup_line, tell_running_tray, utc_time, watch,
+    welcome_text,
 };
 use dongleless::cdp::{CdpDebugger, Debugger, DebuggerError};
 use dongleless::connect::{ConnectController, ConnectProcess, ConnectProcesses, State};
+use dongleless::texts::Texts;
+use dongleless::tray::{Action, Choice, Menu, Shell};
 
 struct FakeConnect<'a> {
     installed: bool,
@@ -410,5 +413,102 @@ fn an_error_after_cdp_failures_leaves_the_restart_state_and_last_error_in_the_lo
         "INFO dongleless::app: Last debugging error: Cannot list windows: refused",
     ] {
         assert!(log.contains(expected), "{expected}\n{log}");
+    }
+}
+
+/// Records the notifications shown from the icon.
+#[derive(Default)]
+struct NotifyingShell {
+    notifications: Vec<(String, String)>,
+}
+
+impl Shell for NotifyingShell {
+    fn icon_size(&self) -> u32 {
+        16
+    }
+
+    fn show_icon(&mut self, _action: Action, _image: &[u8], _tooltip: &str) -> bool {
+        true
+    }
+
+    fn retry_after(&mut self, _delay: Duration) {}
+
+    fn notify(&mut self, title: &str, body: &str) -> bool {
+        self.notifications.push((title.to_owned(), body.to_owned()));
+        true
+    }
+
+    fn remove(&mut self) {}
+
+    fn pick(&mut self, _menu: &Menu<'_>) -> Option<Choice> {
+        None
+    }
+}
+
+#[test]
+fn a_second_launch_shows_where_the_running_icon_is_in_the_users_language() {
+    for (language, title, body) in [
+        (
+            "en",
+            "Dongleless is already running",
+            "Find its icon next to the clock, or under ^.",
+        ),
+        (
+            "es",
+            Texts::load("es").get("already-running-title"),
+            Texts::load("es").get("already-running-body"),
+        ),
+    ] {
+        let mut shell = NotifyingShell::default();
+
+        notify_already_running(&Texts::load(language), &mut shell);
+
+        assert_eq!(
+            shell.notifications,
+            [(title.to_owned(), body.to_owned())],
+            "{language}"
+        );
+        assert!(body.contains('^'), "{language}");
+    }
+}
+
+#[test]
+fn a_second_launch_tells_the_running_tray_and_waits_briefly_for_its_window() {
+    let mut attempts = 0;
+    assert!(tell_running_tray(
+        || {
+            attempts += 1;
+            attempts == 3
+        },
+        5,
+        Duration::ZERO
+    ));
+    assert_eq!(attempts, 3);
+
+    let mut attempts = 0;
+    assert!(!tell_running_tray(
+        || {
+            attempts += 1;
+            false
+        },
+        5,
+        Duration::ZERO
+    ));
+    assert_eq!(attempts, 5);
+}
+
+#[test]
+fn the_welcome_tells_where_windows_11_hides_the_icon() {
+    for language in ["en", "es", "de", "pt-BR", "ja", "zh-Hans"] {
+        let texts = Texts::load(language);
+
+        let text = welcome_text(&texts);
+
+        assert!(text.starts_with(texts.welcome()), "{language}");
+        assert!(
+            text.contains(texts.get("welcome-overflow-hint")),
+            "{language}"
+        );
+        assert!(text.contains('^'), "{language}");
     }
 }

@@ -16,7 +16,7 @@ const TAGS: [&str; 12] = [
 const HAND_WRITTEN: [&str; 2] = ["en", "es"];
 const MACHINE_HEADER: &str = "# Machine-translated. Corrections welcome.";
 const WINDOWS_TOOLTIP_LIMIT: usize = 127;
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 14] = [
     "ready",
     "waiting",
     "not_installed",
@@ -29,6 +29,8 @@ const KEYS: [&str; 12] = [
     "welcome-overflow-hint",
     "already-running-title",
     "already-running-body",
+    "language",
+    "language-windows",
 ];
 const STATES: [State; 4] = [
     State::Ready,

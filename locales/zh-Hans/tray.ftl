@@ -11,3 +11,5 @@ welcome = Dongleless 正在时钟旁边运行。现在请打开 Lovense Connect�
 welcome-overflow-hint = 在 Windows 11 中，图标可能隐藏在时钟旁的 ^ 中。你可以将它拖到任务栏上。
 already-running-title = Dongleless 已在运行
 already-running-body = 请在时钟旁或 ^ 中查找它的图标。
+language = 语言
+language-windows = 与 Windows 相同

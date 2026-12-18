@@ -80,6 +80,8 @@ Dongleless speaks English, Spanish, Brazilian Portuguese, Russian, French, Germa
 The icon follows your Windows display languages, in the order Windows lists them: first the exact language (`pt-BR`), then the base language (`pt`), then another variant of the same language (Portuguese from Portugal gets Brazilian Portuguese). Chinese from China or Singapore, or any Simplified Chinese, gets Simplified Chinese; other Chinese variants are skipped. If nothing matches, it uses English. A sentence missing from a translation is shown in English.
 The setup asks for its language when it starts and shows every page in the language you choose.
 
+To change the icon's language, click the icon, open **Language** and pick one. The menu, the icon's message and its notifications change at once. **Same as Windows** goes back to following your Windows display languages.
+
 If something fails, the log is in `%LOCALAPPDATA%\Dongleless\dongleless.log`. Attach it when you report a problem.
 
 ## Commands

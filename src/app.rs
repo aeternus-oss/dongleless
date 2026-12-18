@@ -593,7 +593,10 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
     if let Err(error) = crate::win32::set_efficiency_mode() {
         log::warn!("Cannot use efficiency mode: {error}");
     }
-    let tray = Tray::new(texts.clone());
+    let tray = Tray::new(*texts);
+    let (language, source) = crate::texts::user_language();
+    let chosen = (source == LanguageSource::Chosen).then_some(language);
+    tray.use_texts(*texts, chosen);
     let (quit_sender, quit) = channel();
     let (notice_sender, notices) = channel();
     // The window does not exist before its handler, so the handler gets its poster later.
@@ -611,7 +614,7 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
             }
         }
         if event == Event::SecondInstance {
-            notify_already_running(texts, shell);
+            notify_already_running(&tray.texts(), shell);
         }
         match tray.handle(event, shell) {
             // A watcher that is gone has already asked the window to stop.
@@ -622,6 +625,14 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
                 if let Some(&poster) = handler_poster.get() {
                     start_update(poster, update_notices.clone(), update_quit.clone());
                 }
+            }
+            Some(Request::Language(choice)) => {
+                // The pick still applies to this run when it cannot be saved.
+                if let Err(error) = crate::win32::shell::save_language(choice) {
+                    log::error!("Cannot save the Language choice: {error}");
+                }
+                tray.use_texts(Texts::for_choice(choice), choice);
+                tray.handle(Event::Refresh, shell);
             }
             None => {}
         }

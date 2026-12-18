@@ -991,3 +991,38 @@ fn each_phase_of_a_request_has_its_own_timeout() {
     }
     assert!(limits.total >= limits.receive);
 }
+
+/// Every other test fakes the transport: this one runs the real WinHTTP request against
+/// GitHub, because a broken updater could never deliver its own fix.
+#[cfg(windows)]
+#[test]
+fn winhttp_reaches_github_and_leaves_redirects_to_the_updater() {
+    use dongleless::update::{GithubReleases, ReleaseSource, fetch, is_allowed_url};
+    use dongleless::win32::http;
+
+    // Shared CI addresses can run out of anonymous API requests; a 403 or 429 still proves
+    // that the request was sent and its status read.
+    match GithubReleases::new().latest() {
+        Ok(release) => assert!(release.is_some()),
+        Err(error) => assert!(
+            error.ends_with("answered 403") || error.ends_with("answered 429"),
+            "{error}"
+        ),
+    }
+
+    let asset = "https://github.com/aeternus-oss/dongleless/releases/download/v0.5.0/SHA256SUMS";
+    let mut statuses = Vec::new();
+    let mut body = Vec::new();
+    fetch(asset, |url| {
+        let response = http::get(url, &mut body, &Limits::default()).map_err(|e| e.to_string())?;
+        if let Some(location) = &response.location {
+            assert!(is_allowed_url(location), "{location}");
+        }
+        statuses.push(response.status);
+        Ok(response)
+    })
+    .unwrap();
+
+    assert_eq!(statuses.first(), Some(&302), "{statuses:?}");
+    assert!(!body.is_empty());
+}

@@ -122,6 +122,31 @@ fn both_readmes_have_the_same_heading_structure() {
 }
 
 #[test]
+fn the_readme_stays_short_with_its_sections_in_order() {
+    let readme = read("README.md");
+    let sections: Vec<&str> = readme
+        .lines()
+        .filter(|line| line.starts_with("## "))
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            "## What it does",
+            "## Requirements",
+            "## Install",
+            "## Use",
+            "## Risks",
+            "## Documentation",
+            "## Code signing policy",
+            "## Contributing",
+            "## License",
+        ]
+    );
+    let lines = readme.lines().count();
+    assert!(lines < 120, "README.md has {lines} lines");
+}
+
+#[test]
 fn both_user_guides_have_the_same_heading_structure() {
     assert_eq!(
         heading_levels(&read("docs/user-guide.md")),

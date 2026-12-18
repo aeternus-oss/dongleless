@@ -1,19 +1,20 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use xtask::{changelog, gates, prep, repository_root, sign, size};
+use xtask::{changelog, gates, prep, repository_root, settings, sign, size};
 
-const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  size-gate <file> [--max-bytes N]   fail when <file> is larger than N bytes (default 6 MiB)\n  sign-setup <setup> <version>       sign <setup> for <version> with the minisign key in\n                                     MINISIGN_KEY (password in MINISIGN_PASSWORD)\n  verify-setup <setup> <version>     check <setup>.minisig as the program's updater does\n  changelog-section <version>        print the CHANGELOG.md section of <version>\n                    [--changelog <file>]\n  release-prep <version>             bump the version, date the CHANGELOG.md section and\n               [--date yyyy-mm-dd]   commit both\n  release-gates <tag>                check <tag> of GITHUB_REPOSITORY before a release";
+const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  size-gate <file> [--max-bytes N]   fail when <file> is larger than N bytes (default 6 MiB)\n  sign-setup <setup> <version>       sign <setup> for <version> with the minisign key in\n                                     MINISIGN_KEY (password in MINISIGN_PASSWORD)\n  verify-setup <setup> <version>     check <setup>.minisig as the program's updater does\n  changelog-section <version>        print the CHANGELOG.md section of <version>\n                    [--changelog <file>]\n  release-prep <version>             bump the version, date the CHANGELOG.md section and\n               [--date yyyy-mm-dd]   commit both\n  release-gates <tag>                check <tag> of GITHUB_REPOSITORY before a release\n  repo-settings-check                compare the repository settings and labels in .github\n                                     with those of GITHUB_REPOSITORY\n                                     (read-only)";
 
-const TASKS: [&str; 6] = [
+const TASKS: [&str; 7] = [
     "size-gate",
     "sign-setup",
     "verify-setup",
     "changelog-section",
     "release-prep",
     "release-gates",
+    "repo-settings-check",
 ];
-/// The repository `release-gates` checks when `GITHUB_REPOSITORY` is not set.
+/// The repository `release-gates` and `repo-settings-check` check when `GITHUB_REPOSITORY` is not set.
 const DEFAULT_REPOSITORY: &str = "aeternus-oss/dongleless";
 
 fn main() -> ExitCode {
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
         ["release-prep", version] => run_release_prep(version, &prep::today()),
         ["release-prep", version, "--date", date] => run_release_prep(version, date),
         ["release-gates", tag] => run_release_gates(tag),
+        ["repo-settings-check"] => run_repo_settings_check(),
         [name, ..] if !TASKS.contains(name) => usage_error(&format!("Unknown task: {name}")),
         _ => usage_error(""),
     }
@@ -108,11 +110,36 @@ fn run_release_prep(version: &str, date: &str) -> ExitCode {
     report(prep::prepare(&repository_root(), version, date).map_err(|error| error.to_string()))
 }
 
-fn run_release_gates(tag: &str) -> ExitCode {
-    let repository = std::env::var("GITHUB_REPOSITORY")
+fn github_repository() -> String {
+    std::env::var("GITHUB_REPOSITORY")
         .ok()
         .filter(|repository| !repository.is_empty())
-        .unwrap_or_else(|| DEFAULT_REPOSITORY.to_string());
+        .unwrap_or_else(|| DEFAULT_REPOSITORY.to_string())
+}
+
+fn run_repo_settings_check() -> ExitCode {
+    let repository = github_repository();
+    let read = |file: &str| {
+        std::fs::read_to_string(repository_root().join(file))
+            .map_err(|error| format!("cannot read {file}: {error}"))
+    };
+    let result = read(settings::SETTINGS_FILE).and_then(|settings_text| {
+        let labels_text = read(settings::LABELS_FILE)?;
+        let problems = settings::check(&repository, &settings_text, &labels_text, &gates::GhCli);
+        if problems.is_empty() {
+            Ok(format!("{repository} matches its settings and labels"))
+        } else {
+            Err(format!(
+                "{repository} differs from its settings and labels:\n{}",
+                problems.join("\n")
+            ))
+        }
+    });
+    report(result)
+}
+
+fn run_release_gates(tag: &str) -> ExitCode {
+    let repository = github_repository();
     let changelog_text = std::fs::read_to_string(repository_root().join(changelog::FILE)).ok();
     let outcome = gates::check(tag, &repository, changelog_text.as_deref(), &gates::GhCli);
     for gate in &outcome.passed {

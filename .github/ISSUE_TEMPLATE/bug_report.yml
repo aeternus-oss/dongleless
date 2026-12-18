@@ -1,0 +1,41 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything you post here is public. To report a security problem, use the private link on the previous page instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw instead. Include what the Dongleless icon says.
+    validations:
+      required: true
+  - type: input
+    id: dongleless-version
+    attributes:
+      label: Dongleless version
+      description: Settings > Apps > Installed apps shows it next to Dongleless.
+    validations:
+      required: true
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Press Windows + R, type winver and press Enter.
+    validations:
+      required: true
+  - type: input
+    id: connect-version
+    attributes:
+      label: Lovense Connect version
+      description: Settings > Apps > Installed apps shows it next to Lovense Connect.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Paste `%LOCALAPPDATA%\Dongleless\dongleless.log` into the File Explorer address bar to open the log, then drag the file here. Read it first, because folder paths in it may contain your Windows user name.

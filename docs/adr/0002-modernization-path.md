@@ -1,5 +1,8 @@
 # Inspect Connect before choosing the runtime and dropping the driver
 
+- Status: Accepted
+- Date: 2026-12-16
+
 com0com is the largest risk: since April 2026 Windows 11 24H2 and later stop trusting cross-signed kernel drivers once a PC leaves evaluation mode. Removing the driver may be possible by faking the dongle inside Connect, but that depends on how Connect is built. So Dongleless first ships a read-only Connect inspection, and the rewrite and driverless design wait for its report. See [the research](../research/modernization-2026.md).
 
 ## Decisions

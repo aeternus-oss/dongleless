@@ -55,13 +55,18 @@ fn program_dependencies_skip_development_crates_and_nested_lines() {
 }
 
 #[test]
-fn the_version_is_0_5_0() {
+fn the_version_has_its_changelog_section() {
     let manifest = read("Cargo.toml");
     let package = manifest
         .split("\n[")
         .find(|section| section.starts_with("[package]") || section.starts_with("package]"))
         .expect("Cargo.toml has a [package] table");
-    assert!(package.lines().any(|line| line == "version = \"0.5.0\""));
+    let version = package
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("the package has a version");
+    xtask::changelog::section(&read("CHANGELOG.md"), version)
+        .unwrap_or_else(|error| panic!("{error}"));
 }
 
 #[test]

@@ -1,9 +1,11 @@
 # Documentation
 
-Documentation for people who maintain or contribute to Dongleless. To install and use it, read the [README](../README.md) ([Español](../README.es.md)). The words used in this project are defined in the [glossary](../GLOSSARY.md).
+Documentation for people who maintain or contribute to Dongleless. To install and use it, read the [README](../README.md) ([Español](../README.es.md)) and the user guide. The words used in this project are defined in the [glossary](../GLOSSARY.md).
 
 ## Guides
 
+- [User guide](user-guide.md)
+- [Guía del usuario](user-guide.es.md)
 - [Publishing the repository](publishing.md)
 - [Signing releases](signing.md)
 - [Publishing to winget](winget.md)

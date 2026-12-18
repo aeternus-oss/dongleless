@@ -1,0 +1,130 @@
+// Renovate keeps the GitHub Actions, the Rust crates, Cargo.lock and the tools pinned in the
+// workflows and scripts up to date. A tool pinned next to a SHA-256 gets a PR that bumps the
+// version; its checksum step then fails until the new SHA-256 is written in the same PR.
+{
+  $schema: 'https://docs.renovatebot.com/renovate-schema.json',
+  extends: [
+    'config:recommended',
+    'helpers:pinGitHubActionDigestsToSemver',
+  ],
+  // Squash commits take the PR title, which the `PR title` check wants as gitmoji + conventional.
+  commitMessagePrefix: 'chore(deps): ⬆️',
+  // A release is offered only once it is 7 days old, and no branch exists before that.
+  minimumReleaseAge: '7 days',
+  internalChecksFilter: 'strict',
+  schedule: ['before 6am on monday'],
+  timezone: 'UTC',
+  osvVulnerabilityAlerts: true,
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ['before 6am on monday'],
+    commitMessageAction: 'refresh',
+  },
+  packageRules: [
+    {
+      description: 'All GitHub Actions in one PR.',
+      matchManagers: ['github-actions'],
+      groupName: 'GitHub Actions',
+    },
+    {
+      description: 'Rust crate minor and patch updates in one PR.',
+      matchManagers: ['cargo'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'Rust crates',
+    },
+  ],
+  customManagers: [
+    {
+      description: 'gitleaks, the secret scanner.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'GITLEAKS_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'gitleaks/gitleaks',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^v(?<version>.+)$',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'actionlint, fetched and checksum-checked in build.yml.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'ACTIONLINT_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'rhysd/actionlint',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^v(?<version>.+)$',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'Komac, the winget submitter.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'KOMAC_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'russellbanks/Komac',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^v(?<version>.+)$',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'lychee, the offline Markdown link check.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'LYCHEE_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'lycheeverse/lychee',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^lychee-v(?<version>.+)$',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'zizmor, the version zizmor-action runs.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'zizmorcore/zizmor-action@\\S+ # \\S+\\n\\s+with:\\n\\s+version: (?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'zizmor',
+      datasourceTemplate: 'pypi',
+      versioningTemplate: 'pep440',
+    },
+    {
+      description: 'syft, the SBOM generator sbom-action runs.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        'syft-version: (?<currentValue>v\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'anchore/syft',
+      datasourceTemplate: 'github-releases',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'cargo-deny and cargo-about, prebuilt by install-action, and cargo-bloat.',
+      customType: 'regex',
+      managerFilePatterns: ['/^\\.github/workflows/[^/]+\\.yml$/'],
+      matchStrings: [
+        '(?<depName>cargo-deny|cargo-about|cargo-bloat)@(?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      datasourceTemplate: 'crate',
+      versioningTemplate: 'semver',
+    },
+    {
+      description: 'Inno Setup: the release tag in the download URL (is-7_1_1). Bump the file name and SHA-256 next to it by hand.',
+      customType: 'regex',
+      managerFilePatterns: ['/^installer/fetch-innosetup\\.ps1$/'],
+      matchStrings: [
+        'releases/download/is-(?<currentValue>\\d+_\\d+_\\d+)/',
+      ],
+      depNameTemplate: 'jrsoftware/issrc',
+      datasourceTemplate: 'github-releases',
+      extractVersionTemplate: '^is-(?<version>\\d+_\\d+_\\d+)$',
+      versioningTemplate: 'regex:^(?<major>\\d+)_(?<minor>\\d+)_(?<patch>\\d+)$',
+    },
+  ],
+}

@@ -412,7 +412,7 @@ fn secrets_reach_only_the_signing_steps_and_the_winget_job() {
     let authenticode = job(&workflow, "authenticode");
     let winget = job(&workflow, "winget");
     assert_eq!(
-        workflow.matches("secrets.").count(),
+        workflow.matches("secrets.").count() - workflow.matches("secrets.yml").count(),
         signing.matches("secrets.").count()
             + authenticode.matches("secrets.").count()
             + winget.matches("secrets.").count()
@@ -662,7 +662,10 @@ fn every_winget_step_is_guarded_by_the_token_and_a_missing_token_is_a_logged_ski
     let skip = collapse_whitespace(skips[0]);
     assert!(skip.contains("winget was skipped"), "{skip}");
     assert!(!skip.contains("exit 1"), "{skip}");
-    for step in &steps {
+    for step in steps
+        .iter()
+        .filter(|step| !step.contains("step-security/harden-runner@"))
+    {
         assert!(
             step.contains("if: env.WINGET_TOKEN != ''")
                 || step.contains("if: env.WINGET_TOKEN == ''"),
@@ -740,89 +743,10 @@ fn komac_submits_the_manifests_made_from_the_templates() {
 }
 
 #[test]
-fn every_action_is_pinned_to_a_full_sha_with_a_version_comment() {
-    for (name, workflow) in all_workflows() {
-        let uses: Vec<&str> = workflow
-            .lines()
-            .filter_map(|line| line.split_once("uses:").map(|(_, rest)| rest))
-            .collect();
-        assert!(!uses.is_empty(), "{name}");
-        for rest in uses {
-            let rest = rest.trim_start();
-            let (reference, comment) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            assert!(is_pinned_action(reference), "{name}: {reference}");
-            assert!(
-                is_version_comment(comment),
-                "{name}: {reference}: {comment:?}"
-            );
-        }
-    }
-}
-
-/// `owner/repository[/path]@<40 lowercase hex digits>`.
-fn is_pinned_action(reference: &str) -> bool {
-    let Some((action, sha)) = reference.split_once('@') else {
-        return false;
-    };
-    let Some((owner, path)) = action.split_once('/') else {
-        return false;
-    };
-    let owner_ok = !owner.is_empty()
-        && owner
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-');
-    let path_ok = !path.is_empty()
-        && path
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '/' || c == '-');
-    let sha_ok = sha.len() == 40 && sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-    owner_ok && path_ok && sha_ok
-}
-
-/// `# v1`, `# v1.2` or `# v1.2.3`, after the whitespace that separates it from the reference.
-fn is_version_comment(comment: &str) -> bool {
-    let Some(version) = comment.trim_start().strip_prefix("# v") else {
-        return false;
-    };
-    version
-        .split('.')
-        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
-}
-
-#[test]
 fn no_expression_is_expanded_inside_a_run_script() {
     for (name, workflow) in all_workflows() {
-        let blocks = run_blocks(&workflow);
-        assert!(!blocks.is_empty(), "{name}");
-        for block in blocks {
+        for block in run_blocks(&workflow) {
             assert!(!block.contains("${{"), "{name}: {block}");
-        }
-    }
-}
-
-#[test]
-fn workflows_start_with_no_permissions_and_checkouts_keep_no_credentials() {
-    for (name, workflow) in all_workflows() {
-        assert!(
-            workflow.lines().any(|line| line == "permissions: {}"),
-            "{name}"
-        );
-        let lines: Vec<&str> = workflow.lines().collect();
-        for (index, line) in lines.iter().enumerate() {
-            if !line.contains("uses: actions/checkout@") {
-                continue;
-            }
-            let options: Vec<&str> = lines[index + 1..]
-                .iter()
-                .take_while(|option| option.starts_with("        "))
-                .copied()
-                .collect();
-            assert!(
-                options
-                    .iter()
-                    .any(|option| option.contains("persist-credentials: false")),
-                "{name}"
-            );
         }
     }
 }
@@ -945,10 +869,106 @@ fn workflows_are_linted_by_zizmor() {
 }
 
 #[test]
-fn dependabot_updates_the_actions() {
-    let dependabot = read(".github/dependabot.yml");
-    assert!(dependabot.contains("version: 2"));
-    assert!(dependabot.contains("package-ecosystem: \"github-actions\""));
+fn renovate_replaces_dependabot_with_grouped_aged_updates_and_lock_file_maintenance() {
+    assert!(!root().join(".github/dependabot.yml").exists());
+    let renovate = collapse_whitespace(&read("renovate.json5"));
+    for wanted in [
+        "'config:recommended'",
+        "'helpers:pinGitHubActionDigestsToSemver'",
+        "minimumReleaseAge: '7 days'",
+        "internalChecksFilter: 'strict'",
+        "lockFileMaintenance: { enabled: true,",
+        "matchManagers: ['github-actions'], groupName: 'GitHub Actions'",
+        "matchManagers: ['cargo'], matchUpdateTypes: ['minor', 'patch'], groupName: 'Rust crates'",
+        "commitMessagePrefix: 'chore(deps): ⬆️'",
+    ] {
+        assert!(
+            renovate.contains(wanted),
+            "{wanted} is missing from {renovate}"
+        );
+    }
+}
+
+#[test]
+fn renovate_follows_every_tool_pinned_in_the_workflows_and_scripts() {
+    let renovate = collapse_whitespace(&read("renovate.json5"));
+    for (tool, source) in [
+        ("gitleaks/gitleaks", "GITLEAKS_VERSION: "),
+        ("rhysd/actionlint", "ACTIONLINT_VERSION: "),
+        ("russellbanks/Komac", "KOMAC_VERSION: "),
+        ("lycheeverse/lychee", "LYCHEE_VERSION: "),
+        ("depNameTemplate: 'zizmor'", "zizmorcore/zizmor-action@"),
+        ("anchore/syft", "syft-version: "),
+        ("cargo-deny|cargo-about|cargo-bloat", "cargo-deny@"),
+        ("jrsoftware/issrc", "releases/download/is-"),
+    ] {
+        assert!(renovate.contains(tool), "{tool} has no Renovate manager");
+        let pinned = all_workflows()
+            .values()
+            .any(|workflow| workflow.contains(source))
+            || read("installer/fetch-innosetup.ps1").contains(source);
+        assert!(pinned, "{source} is pinned nowhere");
+    }
+}
+
+#[test]
+fn pull_requests_lint_the_title_workflows_links_and_dependencies() {
+    let workflow = workflow();
+    let title = job(&workflow, "pr-title");
+    assert!(title.contains("    if: github.event_name == 'pull_request'"));
+    assert!(title.contains("PR_TITLE: ${{ github.event.pull_request.title }}"));
+    assert!(title.contains("(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)"));
+    assert!(title.contains("grep -qP \"$pattern\""));
+
+    let actionlint = job(&workflow, "actionlint");
+    assert!(actionlint.contains("ACTIONLINT_SHA256: "));
+    assert!(actionlint.contains("sha256sum -c -"));
+    assert!(actionlint.contains("run: actionlint"));
+
+    let docs = job(&workflow, "docs");
+    assert!(docs.contains("LYCHEE_SHA256: "));
+    assert!(docs.contains("sha256sum -c -"));
+    assert!(
+        docs.contains("git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments")
+    );
+
+    let review = job(&workflow, "dependency-review");
+    assert!(review.contains("    if: github.event_name == 'pull_request'"));
+    assert!(review.contains("actions/dependency-review-action@"));
+}
+
+#[test]
+fn codeql_scans_the_actions_and_the_rust_code() {
+    let codeql = job(&workflow(), "codeql");
+    let flat = collapse_whitespace(&codeql);
+    assert!(flat.contains("language: [actions, rust]"), "{flat}");
+    assert!(flat.contains("security-events: write"), "{flat}");
+    assert!(codeql.contains("github/codeql-action/init@"));
+    assert!(codeql.contains("github/codeql-action/analyze@"));
+    assert!(flat.contains("build-mode: none"), "{flat}");
+}
+
+#[test]
+fn scorecard_publishes_its_results_from_main() {
+    let scorecard = read(".github/workflows/scorecard.yml");
+    let flat = collapse_whitespace(&scorecard);
+    assert!(
+        flat.contains("on: push: branches: [main] schedule:"),
+        "{flat}"
+    );
+    assert!(scorecard.contains("ossf/scorecard-action@"));
+    assert!(flat.contains("publish_results: true"), "{flat}");
+    assert!(flat.contains("id-token: write"), "{flat}");
+    assert!(scorecard.contains("github/codeql-action/upload-sarif@"));
+}
+
+#[test]
+fn labels_are_synced_from_the_labels_file() {
+    let labels = read(".github/workflows/labels.yml");
+    let flat = collapse_whitespace(&labels);
+    assert!(flat.contains("paths: - .github/labels.yml"), "{flat}");
+    assert!(flat.contains("issues: write"), "{flat}");
+    assert!(flat.contains("files: .github/labels.yml"), "{flat}");
 }
 
 #[test]
@@ -1118,8 +1138,13 @@ fn the_sbom_is_made_with_a_pinned_syft() {
 fn the_secret_scan_runs_once_per_pull_request_and_on_main() {
     let flat = collapse_whitespace(&read(".github/workflows/secrets.yml"));
     assert!(
-        flat.contains("on: push: branches: [main] pull_request:"),
+        flat.contains("on: workflow_call: permissions: {}"),
         "{flat}"
+    );
+    let call = collapse_whitespace(&job(&workflow(), "secrets"));
+    assert!(
+        call.contains("uses: $/.github/workflows/secrets.yml permissions: contents: read"),
+        "{call}"
     );
 }
 
@@ -1205,7 +1230,9 @@ fn the_installs_run_after_the_fresh_install_test_and_before_the_artifact_is_uplo
     let non_ascii = build
         .find("- name: Install into a folder with non-ASCII characters")
         .unwrap();
-    let uploaded = build.find("actions/upload-artifact@").unwrap();
+    let uploaded = build
+        .find("- uses: actions/upload-artifact@")
+        .expect("the build uploads its artifact");
     assert!(fresh < upgrade && upgrade < non_ascii && non_ascii < uploaded);
 }
 

@@ -12,7 +12,7 @@ From the next `v*` tag on, the release workflow also publishes a build provenanc
 
 ## 2. Apply the ruleset for `main`
 
-`.github/rulesets/main.json` requires a pull request, requires the `zizmor`, `build` and `secrets` checks, and blocks force pushes and the deletion of `main`. Apply it with the REST API:
+`.github/rulesets/main.json` requires a pull request merged by squash, requires the single `CI passed` check (the `ci-passed` job of `build.yml`, which fails when any CI job failed or was cancelled), and blocks force pushes and the deletion of `main`. Apply it with the REST API:
 
 ```sh
 gh api --method POST repos/aeternus-oss/dongleless/rulesets --input .github/rulesets/main.json
@@ -24,7 +24,7 @@ If a ruleset named `main` already exists, update it instead. Find its ID with `g
 gh api --method PUT repos/aeternus-oss/dongleless/rulesets/<id> --input .github/rulesets/main.json
 ```
 
-Then open **Settings > Rules > Rulesets** and check that `main` is active with the three checks.
+Then open **Settings > Rules > Rulesets** and check that `main` is active with the `CI passed` check and squash merges only.
 
 ## 3. Enable private vulnerability reporting
 

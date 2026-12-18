@@ -23,6 +23,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -32,6 +36,149 @@ jobs:
           version: 1.33.1
           advanced-security: false
 
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch, verify and install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          folder="$RUNNER_TEMP/actionlint"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --output "$folder/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$archive"
+          echo "$ACTIONLINT_SHA256  $folder/$archive" | sha256sum -c -
+          tar -xzf "$folder/$archive" -C "$folder" actionlint
+          echo "$folder" >> "$GITHUB_PATH"
+
+      # actionlint does not know GitHub's self-repository `uses: $/...` form yet; zizmor asks for it.
+      - name: Lint the workflows with actionlint
+        run: actionlint -color -ignore 'reusable workflow call "\$/\.github/workflows/'
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch, verify and install lychee
+        env:
+          LYCHEE_VERSION: 0.24.2
+          LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+        run: |
+          archive="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          folder="$RUNNER_TEMP/lychee"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --output "$folder/$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v$LYCHEE_VERSION/$archive"
+          echo "$LYCHEE_SHA256  $folder/$archive" | sha256sum -c -
+          tar -xzf "$folder/$archive" -C "$folder" --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+          echo "$folder" >> "$GITHUB_PATH"
+
+      # Offline: every relative link and #anchor in the Markdown files must resolve inside the
+      # repository. `../../releases` links point at the GitHub releases page, not a file.
+      - name: Check Markdown links and anchors
+        run: git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --exclude '/releases$'
+
+  pr-title:
+    name: PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The squash commit takes the PR title, so it must read like every other commit:
+      # `type(scope)!: <gitmoji> subject`.
+      - name: Check the title is a gitmoji conventional commit
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: ([^\x00-\x7F]+|:[a-z0-9_+-]+:) \S.*$'
+          if ! LC_ALL=C.UTF-8 grep -qP "$pattern" <<<"$PR_TITLE"; then
+            echo "::error::The PR title must look like 'feat: ✨ add something' (type, optional scope, gitmoji, subject)."
+            exit 1
+          fi
+
+  dependency-review:
+    name: dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, rust]
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  # The gitleaks scan of the full history, once per run of this workflow.
+  secrets:
+    name: secrets
+    uses: $/.github/workflows/secrets.yml
+    permissions:
+      contents: read
+
   linux:
     name: linux
     runs-on: ubuntu-latest
@@ -39,6 +186,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -59,7 +210,16 @@ jobs:
         run: cargo clippy --workspace --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        shell: bash
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test-output.txt"
+
+      - name: Upload the test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-output-linux
+          path: ${{ runner.temp }}/test-output.txt
+          if-no-files-found: ignore
 
   build:
     name: build
@@ -96,7 +256,16 @@ jobs:
         run: cargo clippy --workspace --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        shell: bash
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test-output.txt"
+
+      - name: Upload the test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-output-windows
+          path: ${{ runner.temp }}/test-output.txt
+          if-no-files-found: ignore
 
       # RustSec advisories, the licenses of about.toml and crates.io as the only source (deny.toml).
       - name: Check advisories, licenses and sources
@@ -398,6 +567,31 @@ jobs:
   # A release tag passes every gate before anything is signed or published: an annotated tag
   # signed by a key its tagger registered on GitHub, a commit on main whose "CI passed" check
   # is green, and a CHANGELOG.md section of the version, which becomes the release notes.
+  # The one required check of the main ruleset: it fails when any CI job failed or was
+  # cancelled. Jobs skipped by their own condition (PR-only checks on a push) count as passed.
+  ci-passed:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [zizmor, actionlint, docs, pr-title, dependency-review, codeql, secrets, linux, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Fail when a CI job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A CI job ended with '$result'"; exit 1 ;;
+            esac
+          done
+
   release-gates:
     name: release gates
     if: startsWith(github.ref, 'refs/tags/v')
@@ -407,6 +601,10 @@ jobs:
       contents: read
       checks: read
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -577,6 +775,10 @@ jobs:
     env:
       APP_VERSION: ${{ needs.build.outputs.version }}
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -640,6 +842,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Dongleless-${{ needs.build.outputs.version }}-signed
@@ -767,6 +973,10 @@ jobs:
     env:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -823,7 +1033,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           latest=""
-          for attempt in 1 2 3 4 5 6; do
+          for _ in 1 2 3 4 5 6; do
             latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
             if [ "$latest" = "$REF_NAME" ]; then
               echo "releases/latest is $REF_NAME"
@@ -849,6 +1059,10 @@ jobs:
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Skip winget without WINGET_TOKEN
         if: env.WINGET_TOKEN == ''
         run: echo "::notice::WINGET_TOKEN is not set, so winget was skipped"

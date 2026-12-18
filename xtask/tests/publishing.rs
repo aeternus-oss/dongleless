@@ -11,7 +11,7 @@ const READMES: [&str; 2] = ["README.md", "README.es.md"];
 const POLICY_HEADING: &str = "## Code signing policy";
 const ENGLISH_PRIVACY: &str = "Dongleless collects no data; it only talks to Lovense Connect on 127.0.0.1 and to GitHub to check for and download updates.";
 const SPANISH_PRIVACY: &str = "Dongleless no recopila ningún dato; solo se comunica con Lovense Connect en 127.0.0.1 y con GitHub para buscar y descargar actualizaciones.";
-const STABLE_CHECKS: [&str; 3] = ["zizmor", "build", "secrets"];
+const STABLE_CHECKS: [&str; 1] = ["CI passed"];
 
 /// The text of a `## <heading>` section up to the next `## ` heading.
 fn section(markdown: &str, heading: &str) -> String {
@@ -214,7 +214,10 @@ fn job_check_names_prefer_the_name_over_the_id() {
 fn the_secret_scan_reads_the_full_history_on_every_push_and_pull_request() {
     let workflow = read(".github/workflows/secrets.yml");
     let flat = collapse_whitespace(&workflow);
-    assert!(flat.contains("on: push: branches: [main] pull_request:"));
+    assert!(flat.contains("on: workflow_call:"));
+    let build = collapse_whitespace(&read(".github/workflows/build.yml"));
+    assert!(build.contains("on: pull_request: push: branches: [main]"));
+    assert!(build.contains("secrets: name: secrets uses: $/.github/workflows/secrets.yml"));
     assert!(workflow.contains("fetch-depth: 0"));
     assert!(workflow.contains("gitleaks git"));
     assert!(workflow.contains("sha256sum -c"));

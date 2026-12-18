@@ -125,3 +125,58 @@ fn heading_levels_skip_fenced_code() {
     let markdown = "# Title\n```sh\n# comment\n```\n### Part\n#hashtag\n";
     assert_eq!(heading_levels(markdown), [1, 3]);
 }
+
+#[test]
+fn the_community_files_exist() {
+    for file in [
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "PRIVACY_POLICY.md",
+        "PRODUCT.md",
+        "GOVERNANCE.md",
+        "AGENTS.md",
+        ".editorconfig",
+        ".github/CODEOWNERS",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/SUPPORT.md",
+    ] {
+        assert!(root().join(file).is_file(), "{file} is missing");
+    }
+}
+
+#[test]
+fn the_issue_chooser_offers_only_forms_security_and_support() {
+    let config = read(".github/ISSUE_TEMPLATE/config.yml");
+    assert!(config.contains("blank_issues_enabled: false"));
+    assert!(config.contains("/security/advisories/new"));
+    assert!(config.contains(".github/SUPPORT.md"));
+}
+
+#[test]
+fn the_bug_form_asks_for_versions_and_the_log() {
+    let form = read(".github/ISSUE_TEMPLATE/bug_report.yml");
+    for field in [
+        "id: dongleless-version",
+        "id: windows-version",
+        "id: connect-version",
+        r"%LOCALAPPDATA%\Dongleless\dongleless.log",
+    ] {
+        assert!(form.contains(field), "bug_report.yml lost {field}");
+    }
+}
+
+#[test]
+fn the_accessibility_page_keeps_its_sections() {
+    let page = read("ACCESSIBILITY.md");
+    for heading in [
+        "## Keyboard",
+        "## Screen readers",
+        "## Icon and color",
+        "## Report a barrier",
+    ] {
+        assert!(
+            page.lines().any(|line| line == heading),
+            "missing {heading}"
+        );
+    }
+}

@@ -18,8 +18,7 @@ pub const SYNCHRONIZE: u32 = 0x0010_0000;
 pub const COMMAND_LINE_START_BYTES: usize = 1024;
 pub const COMMAND_LINE_LIMIT_BYTES: usize = 1 << 20;
 
-#[cfg(windows)]
-pub mod registry;
+pub mod http;
 #[cfg(windows)]
 pub mod shell;
 
@@ -221,24 +220,29 @@ pub fn launch_detached(exe: &Path, arguments: &[String], directory: &Path) -> io
 }
 
 #[cfg(windows)]
-pub use system::{system_processes, SystemKernel};
+pub use system::{ProcessWatch, SystemKernel, set_efficiency_mode, system_processes};
 
 #[cfg(windows)]
 mod system {
     use super::{CommandLineQuery, Handle, Kernel, ProcessInfo, WindowsProcessApi};
+    use std::io;
+    use std::time::Duration;
     use windows_sys::Wdk::System::Threading::{
         NtQueryInformationProcess, ProcessCommandLineInformation,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, LocalFree, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
+        CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        LocalFree, MAX_PATH, UNICODE_STRING, WAIT_FAILED,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
-        PROCESS_NAME_WIN32,
+        GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, QueryFullProcessImageNameW,
+        SetProcessInformation, TerminateProcess, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -249,6 +253,65 @@ mod system {
 
     pub fn system_processes() -> WindowsProcessApi<SystemKernel> {
         WindowsProcessApi::new(SystemKernel::default())
+    }
+
+    /// A held handle to one process, so its exit can be awaited without a process snapshot.
+    #[derive(Debug)]
+    pub struct ProcessWatch {
+        process: Handle,
+    }
+
+    impl ProcessWatch {
+        pub fn open(pid: u32) -> io::Result<Self> {
+            // SAFETY: OpenProcess takes plain values and returns a handle we own, or null.
+            let process = unsafe { OpenProcess(super::SYNCHRONIZE, 0, pid) };
+            if process.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                process: process as Handle,
+            })
+        }
+
+        /// Waits up to `timeout` and tells whether the process has exited; a zero timeout
+        /// only polls. A failed wait counts as exited, so the caller looks again.
+        pub fn wait(&self, timeout: Duration) -> bool {
+            let milliseconds = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+            // SAFETY: `process` is an open process handle with synchronize access, owned by
+            // `self` and closed only on drop.
+            let result = unsafe { WaitForSingleObject(self.process as HANDLE, milliseconds) };
+            result == super::WAIT_OBJECT_0 || result == WAIT_FAILED
+        }
+    }
+
+    impl Drop for ProcessWatch {
+        fn drop(&mut self) {
+            // SAFETY: `process` was opened in `open` and is closed exactly once, here.
+            unsafe { CloseHandle(self.process as HANDLE) };
+        }
+    }
+
+    /// Asks Windows to run this process with EcoQoS (efficiency mode).
+    pub fn set_efficiency_mode() -> io::Result<()> {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing; `state` is
+        // a valid PROCESS_POWER_THROTTLING_STATE that outlives the call, and its size is given.
+        let applied = unsafe {
+            SetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&raw const state).cast(),
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        };
+        if applied == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     /// kernel32, ntdll and shell32, with the last error captured right after each failed call.
@@ -331,24 +394,29 @@ mod system {
         }
 
         fn image_name(&mut self, process: Handle) -> Option<String> {
-            let mut buffer = vec![0u16; LONG_PATH];
-            let mut size = LONG_PATH as u32;
-            // SAFETY: `buffer` holds `size` writable UTF-16 units and `size` is a valid u32;
-            // the handle is an open process handle with query access.
-            let found = unsafe {
-                QueryFullProcessImageNameW(
-                    process as HANDLE,
-                    PROCESS_NAME_WIN32,
-                    buffer.as_mut_ptr(),
-                    &mut size,
-                )
-            };
-            if found == 0 {
+            for capacity in [MAX_PATH as usize, LONG_PATH] {
+                let mut buffer = vec![0u16; capacity];
+                let mut size = capacity as u32;
+                // SAFETY: `buffer` holds `size` writable UTF-16 units and `size` is a valid
+                // u32; the handle is an open process handle with query access.
+                let found = unsafe {
+                    QueryFullProcessImageNameW(
+                        process as HANDLE,
+                        PROCESS_NAME_WIN32,
+                        buffer.as_mut_ptr(),
+                        &mut size,
+                    )
+                };
+                if found != 0 {
+                    let length = (size as usize).min(buffer.len());
+                    return Some(String::from_utf16_lossy(&buffer[..length]));
+                }
                 self.capture_error();
-                return None;
+                if self.error != ERROR_INSUFFICIENT_BUFFER {
+                    return None;
+                }
             }
-            let length = (size as usize).min(buffer.len());
-            Some(String::from_utf16_lossy(&buffer[..length]))
+            None
         }
 
         fn terminate(&mut self, process: Handle) -> bool {

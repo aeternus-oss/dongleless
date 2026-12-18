@@ -1,19 +1,3 @@
-### Requirement: The repository can be recreated clean
-Source: #49 S1
-`cargo xtask recreate-repo` SHALL copy labels, issues and pull requests (as issues) with the same numbers, comments and states into an empty repository, rewriting identity text from a rule file, and SHALL refuse a non-empty target.
-
-#### Scenario: Dry run
-- WHEN it runs with `--dry-run` against a fake `gh`
-- THEN it prints the planned creations in number order and writes nothing
-
-### Requirement: The recreated repository is audited before publication
-Source: #49 S2
-`cargo xtask recreate-repo --audit` SHALL check history, authors, issues, comments and releases against patterns from an uncommitted rule file, and `docs/recreate.md` SHALL list the human steps in order.
-
-#### Scenario: Runbook order
-- WHEN a test reads `docs/recreate.md`
-- THEN the steps appear in order, ending with deleting the old repository
-
 ### Requirement: Publication policy and protections
 Source: #49 S3
 Both READMEs SHALL carry a "Code signing policy" section that claims no signature, `SECURITY.md` SHALL list no personal email, `.github/rulesets/main.json` SHALL require the workflow job names as status checks, and a gitleaks workflow SHALL scan the full history.
@@ -21,3 +5,19 @@ Both READMEs SHALL carry a "Code signing policy" section that claims no signatur
 #### Scenario: Required checks exist
 - WHEN a test reads the ruleset and the workflows
 - THEN every required check is the name of a job
+
+### Requirement: Repository settings as code
+Source: #84 S29
+Repository settings and labels SHALL be files, checked read-only by cargo xtask repo-settings-check.
+
+#### Scenario: Drift
+- WHEN immutable releases are off
+- THEN the check reports it
+
+### Requirement: Community files and documentation indexes
+Source: #84 S21 S30 S31
+The repository SHALL hold the community files and issue forms, and tests SHALL keep the ADR and docs indexes and both README structures consistent.
+
+#### Scenario: Unindexed ADR
+- WHEN an ADR is added without an index line
+- THEN the test fails

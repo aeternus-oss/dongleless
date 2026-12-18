@@ -1,12 +1,21 @@
+use std::time::Duration;
+
 use dongleless::connect::State;
 use dongleless::texts::Texts;
 use dongleless::tray::{
-    circle_icon, color, Action, Choice, Event, Menu, Request, Shell, Tray, UpdateItem,
-    ICO_HEADER_BYTES,
+    Action, Choice, Event, ICO_HEADER_BYTES, Menu, Request, Shell, Tray, UpdateItem, color,
+    opens_menu, state_icon,
 };
 
 const AMBER: [u8; 3] = [0xe0, 0xa1, 0x00];
 const GREEN: [u8; 3] = [0x2e, 0x9e, 0x44];
+const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
+const STATES: [State; 4] = [
+    State::Ready,
+    State::Waiting,
+    State::NotInstalled,
+    State::Error,
+];
 
 fn number(icon: &[u8], offset: usize, bytes: usize) -> u32 {
     icon[offset..offset + bytes]
@@ -15,34 +24,70 @@ fn number(icon: &[u8], offset: usize, bytes: usize) -> u32 {
         .fold(0, |total, &byte| total << 8 | u32::from(byte))
 }
 
-/// The BGRA pixel counted from the top left; the bitmap is stored bottom up.
-fn pixel(icon: &[u8], x: usize, y: usize, size: usize) -> [u8; 4] {
-    let offset = ICO_HEADER_BYTES + 40 + ((size - 1 - y) * size + x) * 4;
-    icon[offset..offset + 4].try_into().unwrap()
+/// The red, green, blue and alpha at a point counted from the top left, in the 256-unit
+/// square of the mark; the bitmap is stored bottom up.
+fn pixel(icon: &[u8], x: usize, y: usize) -> ([u8; 3], u8) {
+    let size = usize::from(icon[6]);
+    let (x, y) = (x * size / 256, y * size / 256);
+    let at = ICO_HEADER_BYTES + 40 + ((size - 1 - y) * size + x) * 4;
+    ([icon[at + 2], icon[at + 1], icon[at]], icon[at + 3])
+}
+
+/// A point of the badge beside its glyph.
+fn badge_colour(icon: &[u8]) -> [u8; 3] {
+    pixel(icon, 190, 242).0
 }
 
 #[test]
-fn a_circle_icon_is_a_32_bit_ico_with_a_transparent_corner() {
-    let icon = circle_icon(GREEN, 32);
+fn an_icon_is_a_32_bit_ico_of_the_size_asked_with_transparent_corners() {
+    for size in [16u32, 20, 32, 48] {
+        let icon = state_icon(State::Ready, size);
 
-    assert_eq!([0, 2, 4].map(|at| number(&icon, at, 2)), [0, 1, 1]);
-    assert_eq!(icon[6..8], [32, 32]);
-    assert_eq!([10, 12].map(|at| number(&icon, at, 2)), [1, 32]);
-    // Header, BGRA pixels and the 1-bit mask; the header declares both heights.
-    assert_eq!(number(&icon, 14, 4), 40 + 32 * 32 * 4 + 32 * 4);
-    assert_eq!(number(&icon, 18, 4), 22);
-    assert_eq!(icon.len(), 22 + 40 + 32 * 32 * 4 + 32 * 4);
-    assert_eq!([22, 26, 30].map(|at| number(&icon, at, 4)), [40, 32, 64]);
-    assert_eq!(pixel(&icon, 16, 16, 32), [0x44, 0x9e, 0x2e, 0xff]);
-    assert_eq!(pixel(&icon, 0, 0, 32), [0; 4]);
+        let (side, mask) = (size as usize, (size.div_ceil(32) * 4 * size) as usize);
+        assert_eq!([0, 2, 4].map(|at| number(&icon, at, 2)), [0, 1, 1]);
+        assert_eq!(icon[6..8], [size as u8, size as u8]);
+        assert_eq!([10, 12].map(|at| number(&icon, at, 2)), [1, 32]);
+        assert_eq!(number(&icon, 18, 4), 22);
+        assert_eq!(icon.len(), 22 + 40 + side * side * 4 + mask);
+        assert_eq!(
+            [22, 26, 30].map(|at| number(&icon, at, 4)),
+            [40, size, size * 2]
+        );
+        assert_eq!(pixel(&icon, 0, 0).1, 0);
+    }
 }
 
 #[test]
-fn a_circle_icon_takes_another_size() {
-    let icon = circle_icon([0xc6, 0x28, 0x28], 16);
+fn the_icon_is_the_pink_mark_with_a_white_dot_and_a_state_badge() {
+    for state in STATES {
+        let icon = state_icon(state, 64);
 
-    assert_eq!(icon[6..8], [16, 16]);
-    assert_eq!(pixel(&icon, 8, 8, 16), [0x28, 0x28, 0xc6, 0xff]);
+        assert_eq!(pixel(&icon, 128, 128), (WHITE, 255));
+        let ([red, green, blue], alpha) = pixel(&icon, 128, 32);
+        assert!(red > 200 && green < 100 && blue > 90 && alpha == 255);
+        assert_eq!(badge_colour(&icon), color(state));
+    }
+}
+
+#[test]
+fn each_state_has_a_badge_glyph_of_its_own_even_without_colour() {
+    for size in [16u32, 32] {
+        let glyphs = STATES.map(|state| {
+            let icon = state_icon(state, size);
+            let side = size as usize;
+            // The white pixels of the badge's quarter of the icon.
+            (side / 2..side)
+                .flat_map(|y| (side / 2..side).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let at = ICO_HEADER_BYTES + 40 + ((side - 1 - y) * side + x) * 4;
+                    icon[at..at + 3].iter().all(|&channel| channel > 0xc0)
+                })
+                .collect::<Vec<bool>>()
+        });
+        for (index, glyph) in glyphs.iter().enumerate() {
+            assert!(!glyphs[index + 1..].contains(glyph), "{size} px: {index}");
+        }
+    }
 }
 
 #[test]
@@ -57,6 +102,8 @@ fn each_state_has_its_colour() {
 enum Call {
     Notify(Action, String, [u8; 3]),
     Remove,
+    Retry(u64),
+    Balloon(String, String),
     Menu(String, Option<(String, bool)>, String),
 }
 
@@ -65,16 +112,36 @@ struct FakeShell {
     calls: Vec<Call>,
     picks: Option<Choice>,
     refuses: bool,
+    refuses_modify: bool,
+    size: Option<u32>,
+    shown_size: u8,
 }
 
 impl Shell for FakeShell {
-    fn notify(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
-        // The colour of the middle pixel tells which circle is shown.
-        let middle = 40 + (16 * 32 + 16) * 4;
-        let shown = [image[middle + 2], image[middle + 1], image[middle]];
+    fn icon_size(&self) -> u32 {
+        self.size.unwrap_or(32)
+    }
+
+    fn show_icon(&mut self, action: Action, image: &[u8], tooltip: &str) -> bool {
+        // The middle of the bottom of the badge tells which state is shown.
+        let side = self.icon_size() as usize;
+        self.shown_size = image[4];
+        let (x, y) = (190 * side / 256, 242 * side / 256);
+        let at = 40 + ((side - 1 - y) * side + x) * 4;
+        let shown = [image[at + 2], image[at + 1], image[at]];
         self.calls
             .push(Call::Notify(action, tooltip.to_owned(), shown));
-        !self.refuses
+        !(self.refuses || self.refuses_modify && action == Action::Modify)
+    }
+
+    fn retry_after(&mut self, delay: Duration) {
+        self.calls.push(Call::Retry(delay.as_secs()));
+    }
+
+    fn notify(&mut self, title: &str, body: &str) -> bool {
+        self.calls
+            .push(Call::Balloon(title.to_owned(), body.to_owned()));
+        true
     }
 
     fn remove(&mut self) {
@@ -277,6 +344,95 @@ fn finding_the_update_again_while_it_runs_keeps_it_running() {
     tray.offer_update();
 
     assert_eq!(tray.handle(Event::MenuRequested, &mut shell), None);
+}
+
+#[test]
+fn a_refused_add_is_retried_with_a_growing_delay_until_the_icon_appears() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell {
+        refuses: true,
+        ..FakeShell::default()
+    };
+
+    tray.handle(Event::IconMissing, &mut shell);
+    for _ in 0..7 {
+        tray.handle(Event::RetryDue, &mut shell);
+    }
+    let delays: Vec<u64> = shell
+        .calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Retry(seconds) => Some(*seconds),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+
+    tray.set_state(State::Ready);
+    shell.refuses = false;
+    shell.calls.clear();
+    tray.handle(Event::RetryDue, &mut shell);
+    tray.handle(Event::RetryDue, &mut shell);
+
+    assert_eq!(shell.calls, [notified(Action::Add, "en", State::Ready)]);
+}
+
+#[test]
+fn a_refused_change_adds_the_icon_again() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+    tray.handle(Event::IconMissing, &mut shell);
+    shell.refuses_modify = true;
+    shell.calls.clear();
+    tray.set_state(State::Error);
+
+    tray.handle(Event::Refresh, &mut shell);
+
+    assert_eq!(
+        shell.calls,
+        [
+            notified(Action::Modify, "en", State::Error),
+            notified(Action::Add, "en", State::Error),
+        ]
+    );
+}
+
+#[test]
+fn the_icon_is_drawn_at_the_size_the_shell_asks_for() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell {
+        size: Some(20),
+        ..FakeShell::default()
+    };
+
+    tray.handle(Event::IconMissing, &mut shell);
+
+    assert_eq!(shell.shown_size, 20);
+}
+
+#[test]
+fn a_left_or_right_click_opens_the_menu_in_either_notification_version() {
+    const LEFT_UP: u32 = 0x0202;
+    const RIGHT_UP: u32 = 0x0205;
+    const CONTEXT_MENU: u32 = 0x007b;
+    const SELECT: u32 = 0x0400;
+    const KEY_SELECT: u32 = 0x0401;
+    const MOUSE_MOVE: u32 = 0x0200;
+    let opens = |version_4| {
+        [
+            LEFT_UP,
+            RIGHT_UP,
+            CONTEXT_MENU,
+            SELECT,
+            KEY_SELECT,
+            MOUSE_MOVE,
+        ]
+        .map(|message| opens_menu(version_4, message))
+    };
+
+    // Version 4 sends the button messages too, which would open the menu twice.
+    assert_eq!(opens(true), [false, false, true, true, true, false]);
+    assert_eq!(opens(false), [true, true, false, false, false, false]);
 }
 
 #[cfg(windows)]

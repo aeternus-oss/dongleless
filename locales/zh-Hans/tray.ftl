@@ -8,3 +8,6 @@ update_available = 有可用更新：安装并重新启动
 update_restart = 正在更新。Dongleless 会自动重新启动。
 welcome_title = 欢迎使用 Dongleless
 welcome = Dongleless 正在时钟旁边运行。现在请打开 Lovense Connect。
+welcome-overflow-hint = 在 Windows 11 中，图标可能隐藏在时钟旁的 ^ 中。你可以将它拖到任务栏上。
+already-running-title = Dongleless 已在运行
+already-running-body = 请在时钟旁或 ^ 中查找它的图标。

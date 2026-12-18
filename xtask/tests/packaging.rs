@@ -6,15 +6,12 @@ use support::{collapse_whitespace, read, workflow};
 
 const REMOVED_LIBRARIES: [&str; 4] = ["pystray", "pillow", "psutil", "pyserial"];
 /// Every crate the program may depend on at run time, Windows-only ones included.
-const PROGRAM_CRATES: [&str; 10] = [
-    "fluent-bundle",
-    "fluent-langneg",
+const PROGRAM_CRATES: [&str; 7] = [
     "log",
     "minisign-verify",
     "semver",
     "serde_json",
     "tungstenite",
-    "unic-langid",
     "ureq",
     "windows-sys",
 ];
@@ -58,13 +55,18 @@ fn program_dependencies_skip_development_crates_and_nested_lines() {
 }
 
 #[test]
-fn the_version_is_0_5_0() {
+fn the_version_has_its_changelog_section() {
     let manifest = read("Cargo.toml");
     let package = manifest
         .split("\n[")
         .find(|section| section.starts_with("[package]") || section.starts_with("package]"))
         .expect("Cargo.toml has a [package] table");
-    assert!(package.lines().any(|line| line == "version = \"0.5.0\""));
+    let version = package
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+        .expect("the package has a version");
+    xtask::changelog::section(&read("CHANGELOG.md"), version)
+        .unwrap_or_else(|error| panic!("{error}"));
 }
 
 #[test]
@@ -98,9 +100,11 @@ fn removed_libraries_are_not_shipped_or_declared() {
 #[test]
 fn the_build_never_packs_with_upx() {
     assert!(!workflow().to_lowercase().contains("upx"));
-    assert!(!collapse_whitespace(&read("Cargo.toml"))
-        .to_lowercase()
-        .contains("upx"));
+    assert!(
+        !collapse_whitespace(&read("Cargo.toml"))
+            .to_lowercase()
+            .contains("upx")
+    );
 }
 
 fn readme_outside_upgrade_note(text: &str, heading: &str) -> String {
@@ -214,16 +218,99 @@ fn no_python_file_or_project_remains() {
 }
 
 #[test]
-fn fluent_langneg_is_0_14_2_in_the_manifest_and_the_notices() {
-    let manifest = read("Cargo.toml");
-    assert!(
-        manifest
-            .lines()
-            .any(|line| line.trim() == "fluent-langneg = \"0.14.2\""),
-        "Cargo.toml does not pin fluent-langneg 0.14.2"
-    );
-    assert!(
-        read("THIRD_PARTY_NOTICES.md").contains("| fluent-langneg | 0.14.2 |"),
-        "THIRD_PARTY_NOTICES.md does not list fluent-langneg 0.14.2"
-    );
+fn fluent_langneg_is_no_direct_dependency() {
+    let dependencies = program_dependencies(&read("Cargo.toml"));
+    assert!(!dependencies.iter().any(|name| name == "fluent-langneg"));
+}
+
+#[test]
+fn the_windows_release_target_links_the_c_runtime_statically() {
+    let config = read(".cargo/config.toml");
+    let (_, section) = config
+        .split_once("[target.x86_64-pc-windows-msvc]")
+        .expect("the release target has its own settings");
+    let section = section.split("\n[").next().unwrap();
+    assert!(section.contains("rustflags = [\"-C\", \"target-feature=+crt-static\"]"));
+}
+
+#[test]
+fn the_program_embeds_its_icon_manifest_and_version() {
+    let resources = read("assets/dongleless.rc");
+    for wanted in [
+        "1 ICON \"dongleless.ico\"",
+        "1 24 \"dongleless.manifest\"",
+        "VERSIONINFO",
+        "VALUE \"ProductName\", \"Dongleless\"",
+        "VALUE \"FileDescription\", \"Dongleless\"",
+        "VALUE \"FileVersion\", VERSION_TEXT",
+        "VALUE \"ProductVersion\", VERSION_TEXT",
+    ] {
+        assert!(resources.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn the_manifest_declares_what_the_program_needs_from_windows() {
+    let manifest = collapse_whitespace(&read("assets/dongleless.manifest"));
+    for wanted in [
+        ">PerMonitorV2<",
+        "level=\"asInvoker\"",
+        "name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\"",
+        "<supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/>",
+        ">UTF-8<",
+        ">true</longPathAware>",
+    ] {
+        assert!(manifest.contains(wanted), "{wanted}");
+    }
+}
+
+#[test]
+fn the_icon_holds_every_size_from_16_to_256_pixels() {
+    let icon = std::fs::read(support::root().join("assets/dongleless.ico")).expect("the icon");
+    let count = usize::from(u16::from_le_bytes([icon[4], icon[5]]));
+    let sizes: Vec<u32> = (0..count)
+        .map(|index| match icon[6 + index * 16] {
+            0 => 256,
+            side => u32::from(side),
+        })
+        .collect();
+    assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
+}
+
+#[test]
+fn readmes_state_their_version_link_the_privacy_policy_and_need_no_hash_check_to_install() {
+    for (name, install, version) in [
+        ("README.md", "## Install\n", "describe version 0.6.0."),
+        (
+            "README.es.md",
+            "## Instalación\n",
+            "describen la versión 0.6.0.",
+        ),
+    ] {
+        let text = read(name);
+        assert!(text.contains(version), "{name}: {version}");
+        assert!(text.contains("](PRIVACY_POLICY.md)"), "{name}");
+        let (_, steps) = text
+            .split_once(install)
+            .unwrap_or_else(|| panic!("{name} has no install section"));
+        let steps = steps.split("\n#").next().unwrap();
+        assert!(!steps.contains("SHA256SUMS"), "{name}: {steps}");
+        for link in steps.split("](#").skip(1) {
+            let anchor = link.split(')').next().unwrap();
+            assert!(
+                text.lines().any(|line| heading_anchor(line) == anchor),
+                "{name}: #{anchor}"
+            );
+        }
+    }
+}
+
+fn heading_anchor(line: &str) -> String {
+    line.trim_start_matches('#')
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-')
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
 }

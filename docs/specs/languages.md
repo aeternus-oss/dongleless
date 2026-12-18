@@ -29,3 +29,19 @@ Source: #19 S12
 #### Scenario: Switcher
 - WHEN someone opens README.md
 - THEN its first line links README.es.md
+
+### Requirement: Compiled translations
+Source: #84 S3
+Translations SHALL be compiled into the program at build time with no Fluent runtime dependency, and an invalid ftl file SHALL fail the build.
+
+#### Scenario: Syntax error
+- WHEN a ftl file has a syntax error
+- THEN the build fails naming the file
+
+### Requirement: Plain-language documentation
+Source: #84 S22
+Both READMEs SHALL start with download and run, keep hash checks optional, link the privacy policy and be fully translated.
+
+#### Scenario: Spanish reader
+- WHEN a reader follows README.es.md
+- THEN every step is in Spanish

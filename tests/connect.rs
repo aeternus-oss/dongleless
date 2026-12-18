@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use dongleless::cdp::{CdpDebugger, Debugger, DebuggerError};
 use dongleless::connect::{
-    ConnectController, ConnectProcess, ConnectProcesses, State, WindowsConnectProcesses,
-    DONGLE_IDENTITY, READ_TOY_STATE, REPAIR_BLUETOOTH, SWITCH_TO_BLUETOOTH, UNLOCK_DONGLE_UI,
+    ConnectController, ConnectProcess, ConnectProcesses, DONGLE_IDENTITY, ExitWatch,
+    GRACEFUL_CLOSE_TIMEOUT, READ_TOY_STATE, REPAIR_BLUETOOTH, SWITCH_TO_BLUETOOTH, State,
+    UNLOCK_DONGLE_UI, WindowsConnectProcesses,
 };
 use dongleless::win32::{ProcessInfo, ProcessSystem};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tungstenite::Message;
 
 // Verbatim from the driverless spec.
@@ -29,6 +30,8 @@ struct ProcessTable {
     refuse_running: bool,
     refuse_close: bool,
     refuse_start: bool,
+    listings: usize,
+    watched: Vec<u32>,
 }
 
 #[derive(Clone)]
@@ -60,6 +63,28 @@ impl FakeProcesses {
     fn started_ports(&self) -> Vec<u16> {
         self.0.borrow().started_ports.clone()
     }
+
+    fn listings(&self) -> usize {
+        self.0.borrow().listings
+    }
+
+    fn watched(&self) -> Vec<u32> {
+        self.0.borrow().watched.clone()
+    }
+
+    fn exit(&self) {
+        self.set_running(&[]);
+    }
+}
+
+/// Reports a process as exited once it leaves the process table.
+struct FakeWatch(Rc<RefCell<ProcessTable>>, u32);
+
+impl ExitWatch for FakeWatch {
+    fn has_exited(&self, _timeout: Duration) -> bool {
+        let table = self.0.borrow();
+        !table.processes.iter().any(|process| process.pid == self.1)
+    }
 }
 
 fn denied() -> io::Error {
@@ -72,6 +97,7 @@ impl ConnectProcesses for FakeProcesses {
     }
 
     fn running(&mut self) -> io::Result<Vec<ConnectProcess>> {
+        self.0.borrow_mut().listings += 1;
         let table = self.0.borrow();
         if table.refuse_running {
             return Err(denied());
@@ -99,6 +125,11 @@ impl ConnectProcesses for FakeProcesses {
         table.processes = vec![attached(pid, debugging_port)];
         Ok(())
     }
+
+    fn watch(&mut self, pid: u32) -> Option<Box<dyn ExitWatch>> {
+        self.0.borrow_mut().watched.push(pid);
+        Some(Box::new(FakeWatch(Rc::clone(&self.0), pid)))
+    }
 }
 
 /// A Connect window holding `hy.toy`, reachable once `answering` is true.
@@ -109,6 +140,7 @@ struct Window {
     page_names: Vec<String>,
     toy_page: String,
     unlock_answer: bool,
+    failing_pages: Vec<String>,
     repaired: bool,
     ports: Vec<u16>,
     evaluated: Vec<(String, String)>,
@@ -123,6 +155,7 @@ impl Default for Window {
             page_names: vec!["main".to_owned()],
             toy_page: "main".to_owned(),
             unlock_answer: true,
+            failing_pages: Vec::new(),
             repaired: false,
             ports: Vec::new(),
             evaluated: Vec::new(),
@@ -185,6 +218,9 @@ impl Debugger for FakeDebugger {
         window
             .evaluated
             .push((page.to_owned(), expression.to_owned()));
+        if window.failing_pages.iter().any(|failing| failing == page) {
+            return Err(DebuggerError("the window crashed".to_owned()));
+        }
         if expression == SPEC_SWITCH_TO_BLUETOOTH {
             window.connect_type = "bluetooth".to_owned();
             return Ok(Value::Null);
@@ -385,13 +421,14 @@ const EXPRESSIONS: [(&str, &str); 5] = [
     ("REPAIR_BLUETOOTH", REPAIR_BLUETOOTH),
 ];
 
-/// Fingerprints of the constants of the removed Python `dongleless/connect.py`.
+/// Fingerprints of the constants of the removed Python `dongleless/connect.py`, except
+/// `REPAIR_BLUETOOTH`, which gained guards for missing toy objects (#91) and is pinned anew.
 const PYTHON_FINGERPRINTS: [(&str, usize, u64); 5] = [
     ("READ_TOY_STATE", 113, 0x02dc_c85f_3ba0_c3e5),
     ("DONGLE_IDENTITY", 19, 0x3574_c394_d56c_640e),
     ("UNLOCK_DONGLE_UI", 468, 0x6193_6361_3d85_ed12),
     ("SWITCH_TO_BLUETOOTH", 73, 0x3192_3435_ba04_8931),
-    ("REPAIR_BLUETOOTH", 840, 0x7ec5_fc7c_0da6_e6ff),
+    ("REPAIR_BLUETOOTH", 1176, 0xdfd1_42ac_fe4e_4d64),
 ];
 
 #[test]
@@ -596,6 +633,88 @@ fn close_logs_instead_of_failing_so_quit_can_finish() {
     controller(&processes, &FakeDebugger::default()).close();
 
     assert_eq!(processes.closes(), 1);
+}
+
+#[test]
+fn a_failing_window_does_not_stop_the_unlock_of_the_toy_window() {
+    for failing_first in [true, false] {
+        let debugger = FakeDebugger::with(|window| {
+            window.page_names = if failing_first {
+                vec!["broken".into(), "main".into()]
+            } else {
+                vec!["main".into(), "broken".into()]
+            };
+            window.failing_pages = vec!["broken".into()];
+        });
+        let mut controller = controller(&FakeProcesses::new(&[attached(1, 50123)]), &debugger);
+
+        for _ in 0..3 {
+            assert_eq!(
+                controller.tick(),
+                State::Ready,
+                "failing first: {failing_first}"
+            );
+        }
+        assert_eq!(debugger.unlocks(), ["main", "main", "main"]);
+    }
+}
+
+#[test]
+fn only_failing_windows_wait_then_become_an_error() {
+    let clock = FakeClock::default();
+    let debugger = FakeDebugger::with(|window| window.failing_pages = vec!["main".into()]);
+    let mut controller = clocked(
+        &FakeProcesses::new(&[attached(1, 50123)]),
+        &debugger,
+        &clock,
+    );
+
+    assert_eq!(controller.tick(), State::Waiting);
+    clock.set(60.0);
+    assert_eq!(controller.tick(), State::Error);
+}
+
+#[test]
+fn a_ready_connect_is_watched_through_its_process_instead_of_being_listed() {
+    let processes = FakeProcesses::new(&[attached(1, 50123)]);
+    let debugger = FakeDebugger::default();
+    let mut controller = controller(&processes, &debugger);
+
+    assert_eq!(controller.tick(), State::Ready);
+    for _ in 0..5 {
+        assert_eq!(controller.tick(), State::Ready);
+    }
+
+    assert_eq!(processes.listings(), 1);
+    assert_eq!(processes.watched(), [1]);
+    assert_eq!(debugger.unlocks().len(), 6);
+}
+
+#[test]
+fn a_watched_connect_that_exits_is_listed_again() {
+    let processes = FakeProcesses::new(&[attached(1, 50123)]);
+    let mut controller = controller(&processes, &FakeDebugger::default());
+    controller.tick();
+    controller.tick();
+
+    processes.exit();
+
+    assert_eq!(controller.tick(), State::Waiting);
+    assert_eq!(processes.listings(), 2);
+}
+
+#[test]
+fn a_watched_connect_that_stops_answering_is_listed_again() {
+    let processes = FakeProcesses::new(&[attached(1, 50123)]);
+    let debugger = FakeDebugger::default();
+    let mut controller = controller(&processes, &debugger);
+    controller.tick();
+
+    debugger.0.borrow_mut().answering = false;
+    assert_eq!(controller.tick(), State::Waiting);
+    assert_eq!(controller.tick(), State::Waiting);
+
+    assert_eq!(processes.listings(), 2);
 }
 
 struct FakeProcess {
@@ -876,6 +995,137 @@ fn a_connect_that_will_not_close_is_an_error() {
     }
 }
 
+type Closes = Rc<RefCell<Vec<u16>>>;
+
+/// Connect's processes with a recorded `Browser.close` that, when `obeys`, ends every
+/// process, and an exit watch that records how long it was asked to wait.
+fn closing_processes(
+    install: &Installed,
+    system: &FakeSystem,
+    obeys: Option<bool>,
+) -> (
+    WindowsConnectProcesses<FakeSystem>,
+    Closes,
+    Rc<RefCell<Vec<Duration>>>,
+) {
+    let closes: Closes = Rc::default();
+    let waits: Rc<RefCell<Vec<Duration>>> = Rc::default();
+    let (recorded, table) = (Rc::clone(&closes), system.clone());
+    let (waited, watched_table) = (Rc::clone(&waits), system.clone());
+    let processes = connect_processes(install, system)
+        .with_browser_closer(Box::new(move |port| {
+            recorded.borrow_mut().push(port);
+            match obeys {
+                None => Err(DebuggerError("connection refused".to_owned())),
+                Some(obeys) => {
+                    if obeys {
+                        for process in table.processes.borrow_mut().values_mut() {
+                            process.gone = true;
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }))
+        .with_exit_watch(Box::new(move |pid| {
+            let watch = SystemWatch(watched_table.clone(), pid, Rc::clone(&waited));
+            Some(Box::new(watch) as Box<dyn ExitWatch>)
+        }));
+    (processes, closes, waits)
+}
+
+struct SystemWatch(FakeSystem, u32, Rc<RefCell<Vec<Duration>>>);
+
+impl ExitWatch for SystemWatch {
+    fn has_exited(&self, timeout: Duration) -> bool {
+        self.2.borrow_mut().push(timeout);
+        self.0.processes.borrow()[&self.1].gone
+    }
+}
+
+#[test]
+fn connect_that_obeys_the_close_request_exits_without_being_terminated() {
+    let install = installed();
+    let system = FakeSystem::new(vec![
+        process(1, &install.exe, &["--remote-debugging-port=50123"]),
+        process(2, &install.exe, &["--type=gpu-process"]),
+    ]);
+    let (mut processes, closes, waits) = closing_processes(&install, &system, Some(true));
+
+    processes.close().expect("a closed Connect");
+
+    assert_eq!(*closes.borrow(), [50123]);
+    assert_eq!(*waits.borrow(), [GRACEFUL_CLOSE_TIMEOUT]);
+    assert_eq!((system.killed(1), system.killed(2)), (false, false));
+}
+
+#[test]
+fn connect_that_ignores_the_close_request_is_terminated_after_three_seconds() {
+    let install = installed();
+    let system = FakeSystem::new(vec![process(
+        1,
+        &install.exe,
+        &["--remote-debugging-port=50123"],
+    )]);
+    let (mut processes, closes, waits) = closing_processes(&install, &system, Some(false));
+
+    processes.close().expect("a closed Connect");
+
+    assert_eq!(GRACEFUL_CLOSE_TIMEOUT, Duration::from_secs(3));
+    assert_eq!(*closes.borrow(), [50123]);
+    assert_eq!(*waits.borrow(), [GRACEFUL_CLOSE_TIMEOUT]);
+    assert!(system.killed(1));
+}
+
+#[test]
+fn connect_whose_port_refuses_the_close_request_is_terminated_at_once() {
+    let install = installed();
+    let system = FakeSystem::new(vec![process(
+        1,
+        &install.exe,
+        &["--remote-debugging-port=50123"],
+    )]);
+    let (mut processes, closes, waits) = closing_processes(&install, &system, None);
+
+    processes.close().expect("a closed Connect");
+
+    assert_eq!(*closes.borrow(), [50123]);
+    assert!(waits.borrow().is_empty());
+    assert!(system.killed(1));
+}
+
+#[test]
+fn connect_without_a_debugging_port_is_terminated_without_a_close_request() {
+    let install = installed();
+    let system = FakeSystem::new(vec![process(1, &install.exe, &[])]);
+    let (mut processes, closes, _) = closing_processes(&install, &system, Some(true));
+
+    processes.close().expect("a closed Connect");
+
+    assert!(closes.borrow().is_empty());
+    assert!(system.killed(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn connect_reached_through_a_link_to_its_folder_is_recognized() {
+    let install = installed();
+    let link = install.local_app_data.join("Linked");
+    std::os::unix::fs::symlink(install.exe.parent().expect("a parent"), &link)
+        .expect("a link to the install folder");
+    let system = FakeSystem::new(vec![process(
+        1,
+        link.join("Lovense_Connect.exe"),
+        &["--remote-debugging-port=50123"],
+    )]);
+
+    let running = connect_processes(&install, &system)
+        .running()
+        .expect("a listing");
+
+    assert_eq!(running, [attached(1, 50123)]);
+}
+
 type Launch = (PathBuf, Vec<String>, PathBuf);
 
 #[test]
@@ -907,26 +1157,52 @@ fn connect_is_started_with_the_port_as_a_separate_argument() {
 
 type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
+/// How the fake keeps a window's websocket: open for every request, or closed after one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sockets {
+    Kept,
+    ClosedAfterOneRequest,
+}
+
 /// Speaks just enough of Chromium's debugging protocol, on a free local port.
 fn fake_devtools(result: Value) -> (Requests, u16) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let port = listener.local_addr().expect("an address").port();
-    let requests: Requests = Arc::default();
-    let recorded = Arc::clone(&requests);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            serve(stream, &result, &recorded);
-        }
-    });
+    let (requests, _, port) = fake_devtools_with(result, Sockets::ClosedAfterOneRequest);
     (requests, port)
 }
 
-fn serve(mut stream: TcpStream, result: &Value, requests: &Requests) {
+/// Also returns how many websockets were opened.
+fn fake_devtools_with(result: Value, sockets: Sockets) -> (Requests, Arc<Mutex<usize>>, u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("an address").port();
+    let requests: Requests = Arc::default();
+    let handshakes: Arc<Mutex<usize>> = Arc::default();
+    let (recorded, opened) = (Arc::clone(&requests), Arc::clone(&handshakes));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let (result, recorded, opened) =
+                (result.clone(), Arc::clone(&recorded), Arc::clone(&opened));
+            std::thread::spawn(move || serve(stream, &result, &recorded, &opened, sockets));
+        }
+    });
+    (requests, handshakes, port)
+}
+
+fn serve(
+    mut stream: TcpStream,
+    result: &Value,
+    requests: &Requests,
+    handshakes: &Mutex<usize>,
+    sockets: Sockets,
+) {
     let mut start = [0u8; 64];
     let peeked = stream.peek(&mut start).unwrap_or(0);
     if start[..peeked].starts_with(b"GET /json/list ") {
         list_targets(&mut stream);
+        return;
+    }
+    if start[..peeked].starts_with(b"GET /json/version ") {
+        describe_browser(&mut stream);
         return;
     }
     let path = Arc::new(Mutex::new(String::new()));
@@ -939,36 +1215,125 @@ fn serve(mut stream: TcpStream, result: &Value, requests: &Requests) {
         },
     );
     let Ok(mut socket) = accepted else { return };
-    let Ok(Message::Text(text)) = socket.read() else {
-        return;
-    };
-    let request: Value = serde_json::from_str(text.as_str()).expect("a JSON request");
+    *handshakes.lock().expect("the count") += 1;
     let path = path.lock().expect("the path").clone();
-    requests.lock().expect("the requests").push((path, request));
-    let event = json!({"method": "Some.event"});
-    let reply = json!({"id": 1, "result": result});
-    let _ = socket.send(Message::text(event.to_string()));
-    let _ = socket.send(Message::text(reply.to_string()));
+    loop {
+        let Ok(Message::Text(text)) = socket.read() else {
+            return;
+        };
+        let request: Value = serde_json::from_str(text.as_str()).expect("a JSON request");
+        let id = request["id"].clone();
+        requests
+            .lock()
+            .expect("the requests")
+            .push((path.clone(), request));
+        let event = json!({"method": "Some.event"});
+        let reply = json!({"id": id, "result": result});
+        let _ = socket.send(Message::text(event.to_string()));
+        let _ = socket.send(Message::text(reply.to_string()));
+        if sockets == Sockets::ClosedAfterOneRequest {
+            return;
+        }
+    }
 }
 
-fn list_targets(stream: &mut TcpStream) {
-    use std::io::Write;
+fn read_head(stream: &mut TcpStream) {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
         head.push(byte[0]);
     }
-    let url = "ws://localhost:1/devtools/page/";
-    let body = json!([
-        {"type": "service_worker", "webSocketDebuggerUrl": format!("{url}worker")},
-        {"type": "page", "webSocketDebuggerUrl": format!("{url}main")},
-    ])
-    .to_string();
+}
+
+fn respond(stream: &mut TcpStream, body: &str) {
+    use std::io::Write;
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(response.as_bytes());
+}
+
+fn list_targets(stream: &mut TcpStream) {
+    read_head(stream);
+    let url = "ws://localhost:1/devtools/page/";
+    let body = json!([
+        {"type": "service_worker", "webSocketDebuggerUrl": format!("{url}worker")},
+        {"type": "page", "webSocketDebuggerUrl": format!("{url}main")},
+    ]);
+    respond(stream, &body.to_string());
+}
+
+fn describe_browser(stream: &mut TcpStream) {
+    read_head(stream);
+    let body = json!({
+        "Browser": "Chrome/120",
+        "webSocketDebuggerUrl": "ws://elsewhere:1/devtools/browser/abc",
+    });
+    respond(stream, &body.to_string());
+}
+
+#[test]
+fn a_window_keeps_one_websocket_across_evaluations() {
+    let (requests, handshakes, port) =
+        fake_devtools_with(json!({"result": {"value": 1}}), Sockets::Kept);
+    let mut debugger = CdpDebugger;
+
+    for _ in 0..3 {
+        let pages = debugger.pages(port).expect("the windows");
+        assert_eq!(
+            debugger.evaluate(port, &pages[0], "1").expect("a value"),
+            json!(1)
+        );
+    }
+
+    assert_eq!(*handshakes.lock().expect("the count"), 1);
+    let ids: Vec<Value> = requests
+        .lock()
+        .expect("the requests")
+        .iter()
+        .map(|(_, request)| request["id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids[0] != ids[1] && ids[1] != ids[2]);
+}
+
+#[test]
+fn a_window_whose_websocket_closed_is_reached_again() {
+    let (requests, handshakes, port) = fake_devtools_with(
+        json!({"result": {"value": 1}}),
+        Sockets::ClosedAfterOneRequest,
+    );
+    let mut debugger = CdpDebugger;
+
+    for _ in 0..3 {
+        assert_eq!(
+            debugger
+                .evaluate(port, "/devtools/page/main", "1")
+                .expect("a value"),
+            json!(1)
+        );
+    }
+
+    assert_eq!(requests.lock().expect("the requests").len(), 3);
+    assert_eq!(*handshakes.lock().expect("the count"), 3);
+}
+
+#[test]
+fn connect_is_asked_to_close_through_its_browser_websocket() {
+    let (requests, port) = fake_devtools(json!({}));
+
+    dongleless::cdp::close_browser(port).expect("a delivered close request");
+
+    let requests = requests.lock().expect("the requests");
+    let (path, request) = &requests[0];
+    assert_eq!(path, "/devtools/browser/abc");
+    assert_eq!(request["method"], "Browser.close");
+}
+
+#[test]
+fn a_close_request_to_a_port_nobody_listens_on_is_an_error() {
+    assert!(dongleless::cdp::close_browser(0).is_err());
 }
 
 #[test]
@@ -1002,9 +1367,11 @@ fn an_expression_the_page_rejects_is_a_debugger_error() {
         "exceptionDetails": {"text": "Uncaught"},
     }));
 
-    assert!(CdpDebugger
-        .evaluate(port, "/devtools/page/main", "boom")
-        .is_err());
+    assert!(
+        CdpDebugger
+            .evaluate(port, "/devtools/page/main", "boom")
+            .is_err()
+    );
 }
 
 #[test]
@@ -1013,7 +1380,9 @@ fn a_port_nobody_listens_on_is_a_debugger_error() {
     let port = 0;
 
     assert!(CdpDebugger.pages(port).is_err());
-    assert!(CdpDebugger
-        .evaluate(port, "/devtools/page/main", "1")
-        .is_err());
+    assert!(
+        CdpDebugger
+            .evaluate(port, "/devtools/page/main", "1")
+            .is_err()
+    );
 }

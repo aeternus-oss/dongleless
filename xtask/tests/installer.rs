@@ -4,7 +4,7 @@
 
 mod support;
 
-use support::{collapse_whitespace, read, root};
+use support::{collapse_whitespace, job, read, root};
 
 const SCRIPT: &str = "installer/dongleless.iss";
 const ROMANIAN: &str = "installer/Languages/Romanian.isl";
@@ -64,6 +64,9 @@ fn parameter(entry: &str, name: &str) -> Option<String> {
     Some(value)
 }
 
+/// Keys of the messages this script adds in `[CustomMessages]`, one per language.
+const OWN_CUSTOM_MESSAGES: [&str; 1] = ["OldInstallRemains"];
+
 /// Keys of the messages Inno Setup ships in `Default.isl` and that this script uses.
 const BUILT_IN_CUSTOM_MESSAGES: [&str; 6] = [
     "CreateDesktopIcon",
@@ -82,7 +85,7 @@ fn the_installer_folder_holds_the_script_and_the_inno_setup_fetcher() {
 }
 
 #[test]
-fn the_setup_installs_per_user_without_administrator_rights_in_a_folder_the_user_can_change() {
+fn the_setup_installs_per_user_without_administrator_rights_in_a_folder_chosen_on_first_install() {
     let script = script();
     assert_eq!(setup_directive(&script, "PrivilegesRequired"), "lowest");
     assert_eq!(
@@ -90,7 +93,12 @@ fn the_setup_installs_per_user_without_administrator_rights_in_a_folder_the_user
         "{userpf}\\{#AppName}",
         "{{userpf}} is %LOCALAPPDATA%\\Programs"
     );
-    assert_eq!(setup_directive(&script, "DisableDirPage"), "no");
+    assert_eq!(
+        setup_directive(&script, "DisableDirPage"),
+        "auto",
+        "an upgrade keeps the folder and shows no folder page"
+    );
+    assert!(!script.contains("UsePreviousAppDir=no"));
     assert!(!script.contains("PrivilegesRequiredOverridesAllowed"));
     assert!(!script.contains("HKLM;"), "nothing is written per machine");
     assert!(!script.contains("{commonpf"));
@@ -122,9 +130,9 @@ fn the_workflow_uninstalls_with_the_app_id_of_the_script() {
 }
 
 #[test]
-fn the_wizard_offers_every_program_language_and_asks_for_it() {
+fn the_wizard_offers_every_program_language_and_asks_only_without_a_match() {
     let script = script();
-    assert_eq!(setup_directive(&script, "ShowLanguageDialog"), "yes");
+    assert_eq!(setup_directive(&script, "ShowLanguageDialog"), "auto");
     let names: Vec<String> = section(&script, "Languages")
         .iter()
         .map(|entry| parameter(entry, "Name").expect("a language has a name"))
@@ -214,9 +222,35 @@ fn the_romanian_translation_is_vendored_byte_for_byte() {
 }
 
 #[test]
-fn the_script_uses_built_in_messages_only() {
+fn every_own_message_is_translated_into_every_language() {
     let script = script();
-    for section_name in ["[CustomMessages]", "[Messages]", "[LangOptions]"] {
+    let messages = section(&script, "CustomMessages");
+    let languages: Vec<String> = section(&script, "Languages")
+        .iter()
+        .map(|entry| parameter(entry, "Name").unwrap())
+        .collect();
+    assert_eq!(
+        messages.len(),
+        languages.len() * OWN_CUSTOM_MESSAGES.len(),
+        "{messages:?}"
+    );
+    for key in OWN_CUSTOM_MESSAGES {
+        for language in &languages {
+            let prefix = format!("{language}.{key}=");
+            let text = messages
+                .iter()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("{prefix} is missing"));
+            assert!(text.contains("%1"), "{prefix}{text}");
+            assert!(text.contains(" > "), "{prefix}{text}");
+        }
+    }
+}
+
+#[test]
+fn the_script_uses_built_in_messages_and_its_own_translated_ones_only() {
+    let script = script();
+    for section_name in ["[Messages]", "[LangOptions]"] {
         assert!(!script.contains(section_name), "{section_name}");
     }
     assert!(!script.contains("#include"));
@@ -239,7 +273,11 @@ fn the_script_uses_built_in_messages_only() {
     }
     assert!(!used.is_empty());
     for name in used {
-        assert!(BUILT_IN_CUSTOM_MESSAGES.contains(&name.as_str()), "{name}");
+        assert!(
+            BUILT_IN_CUSTOM_MESSAGES.contains(&name.as_str())
+                || OWN_CUSTOM_MESSAGES.contains(&name.as_str()),
+            "{name}"
+        );
     }
 }
 
@@ -387,7 +425,8 @@ fn an_old_per_machine_install_is_uninstalled_first_or_the_setup_stops() {
     let recheck = removal.rfind("if FindOldInstall(").unwrap();
     assert!(run < recheck, "{removal}");
     assert!(
-        removal[recheck..].contains("Result := FmtMessage(CustomMessage('UninstallProgram')"),
+        removal[recheck..]
+            .contains("Result := FmtMessage(CustomMessage('OldInstallRemains'), [Folder]);"),
         "a remaining old install stops the setup: {removal}"
     );
     let prepare = flat
@@ -401,18 +440,29 @@ fn an_old_per_machine_install_is_uninstalled_first_or_the_setup_stops() {
 }
 
 #[test]
-fn uninstalling_quits_the_tray_and_connect_and_keeps_the_data_folder() {
+fn uninstalling_quits_the_tray_and_waits_for_it_before_files_go_and_keeps_the_data_folder() {
     let script = script();
-    let uninstall_runs = section(&script, "UninstallRun");
-    assert_eq!(uninstall_runs.len(), 1, "{uninstall_runs:?}");
-    let quit = &uninstall_runs[0];
-    assert_eq!(
-        parameter(quit, "Filename").as_deref(),
-        Some("{app}\\{#AppExe}")
+    let flat = collapse_whitespace(&script);
+    let step = flat
+        .split_once("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);")
+        .map(|(_, rest)| rest.to_string())
+        .expect("CurUninstallStepChanged");
+    assert!(
+        step.trim_start()
+            .starts_with("begin if CurUninstallStep = usUninstall then QuitRunningCopy; end;"),
+        "the tray quits before any file is removed: {step}"
     );
-    assert_eq!(parameter(quit, "Parameters").as_deref(), Some("--quit"));
-    assert!(quit.contains("waituntilterminated"), "{quit}");
-    assert!(parameter(quit, "RunOnceId").is_some(), "{quit}");
+    let quit = flat
+        .split_once("procedure QuitRunningCopy;")
+        .and_then(|(_, rest)| rest.split_once("function PrepareToInstall("))
+        .map(|(body, _)| body.to_string())
+        .unwrap();
+    let asked = quit.find("Exec(ProgramPath, '--quit'").unwrap();
+    let waited = quit
+        .find("while CheckForMutexes('{#InstanceMutex}')")
+        .unwrap();
+    assert!(asked < waited, "{quit}");
+    assert!(!script.contains("[UninstallRun]"), "one way to quit");
     assert!(!script.contains("[UninstallDelete]"));
     assert!(!script.contains("{localappdata}"));
     assert!(read("src/main.rs").contains("\"--quit\" if rest.is_empty() => app::quit()"));
@@ -430,13 +480,90 @@ fn inno_setup_is_pinned_and_hash_checked() {
         .and_then(|rest| rest.strip_suffix('\''))
         .expect("a pinned SHA-256");
     assert_eq!(hash.len(), 64);
-    assert!(hash
-        .chars()
-        .all(|character| matches!(character, '0'..='9' | 'a'..='f')));
+    assert!(
+        hash.chars()
+            .all(|character| matches!(character, '0'..='9' | 'a'..='f'))
+    );
     assert!(fetch.contains("if ($actualSha256 -ne $ExpectedSha256) {"));
     assert!(fetch.contains("$ErrorActionPreference = 'Stop'"));
     let download = fetch.find("Invoke-WebRequest").unwrap();
     let check = fetch.find("Get-FileHash").unwrap();
     let install = fetch.find("Start-Process -FilePath $setup").unwrap();
     assert!(download < check && check < install);
+}
+
+#[test]
+fn the_setup_refuses_windows_before_10_and_non_x64_windows() {
+    let script = script();
+    assert_eq!(setup_directive(&script, "MinVersion"), "10.0");
+    assert_eq!(setup_directive(&script, "ArchitecturesAllowed"), "x64os");
+    assert_eq!(
+        setup_directive(&script, "ArchitecturesInstallIn64BitMode"),
+        "x64os"
+    );
+}
+
+#[test]
+fn the_setup_cannot_be_built_without_the_version() {
+    let script = script();
+    let flat = collapse_whitespace(&script);
+    assert!(
+        flat.contains("#ifndef AppVersion #error AppVersion is missing"),
+        "{flat}"
+    );
+    assert!(!script.contains("#define AppVersion"), "no default version");
+}
+
+#[test]
+fn inno_setup_installs_for_the_current_user() {
+    let fetch = read("installer/fetch-innosetup.ps1");
+    assert!(fetch.contains("'/CURRENTUSER'"), "{fetch}");
+    assert!(!fetch.contains("/ALLUSERS"), "{fetch}");
+}
+
+#[test]
+fn the_setup_shows_the_program_icon() {
+    let script = script();
+    assert_eq!(
+        setup_directive(&script, "SetupIconFile"),
+        "..\\assets\\dongleless.ico"
+    );
+    assert!(root().join("assets/dongleless.ico").is_file());
+}
+
+/// The lines between `#ifdef <name>` and its `#endif`.
+fn ifdef_block(script: &str, name: &str) -> Vec<String> {
+    let opening = format!("#ifdef {name}");
+    script
+        .lines()
+        .skip_while(|line| line.trim() != opening)
+        .skip(1)
+        .take_while(|line| line.trim() != "#endif")
+        .map(str::trim)
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_setup_and_its_uninstaller_are_signed_only_when_a_sign_tool_is_given() {
+    let script = script();
+    let block = ifdef_block(&script, "SignTool");
+    for wanted in ["SignTool={#SignTool}", "SignedUninstaller=yes"] {
+        assert!(
+            block.iter().any(|line| line == wanted),
+            "{wanted} is missing from the #ifdef SignTool block: {block:?}"
+        );
+    }
+    let outside: Vec<&str> = script
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("SignTool=") || line.contains("SignedUninstaller")
+        })
+        .collect();
+    assert_eq!(outside.len(), 2, "{outside:?}");
+    let workflow = support::workflow();
+    assert!(
+        !job(&workflow, "build").contains("/DSignTool"),
+        "the tested setup is built without signing"
+    );
 }

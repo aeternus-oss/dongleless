@@ -1,14 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use dongleless::update::{
+    CHECK_INTERVAL, Checker, FIRST_CHECK_DELAY, Hop, LATEST_RELEASE_URL, MAX_REDIRECTS, PUBLIC_KEY,
+    PublicKey, RETRY_DELAYS, Release, ReleaseSource, SETUP_ARGUMENTS, Schedule, Version, fetch,
     is_allowed_url, next_hop, parse_latest_release, setup_name, signature_name, verify_setup,
-    watch, Checker, Hop, PublicKey, Release, ReleaseSource, Version, CHECK_INTERVAL,
-    LATEST_RELEASE_URL, MAX_REDIRECTS, PUBLIC_KEY, SETUP_ARGUMENTS,
+    watch,
 };
+use dongleless::win32::http::{HttpError, Limits, Response, copy_body, split_https_url};
 
 fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
@@ -174,8 +175,31 @@ fn no_release_and_a_failing_source_are_no_update() {
     }
 }
 
+/// Runs [`watch`] with `schedule` until `checks` checks have run, and returns the delays it
+/// waited and the versions it published.
+fn watched(
+    checker: &Checker<&FakeSource>,
+    schedule: &Schedule,
+    checks: usize,
+) -> (Vec<Duration>, Vec<Version>) {
+    let waits = RefCell::new(Vec::new());
+    let published = RefCell::new(Vec::new());
+    watch(
+        checker,
+        schedule,
+        |delay| {
+            waits.borrow_mut().push(delay);
+            waits.borrow().len() <= checks
+        },
+        |found| published.borrow_mut().push(found),
+    );
+    (waits.into_inner(), published.into_inner())
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
 #[test]
-fn watching_checks_at_once_publishes_a_new_version_once_and_never_downloads() {
+fn watching_waits_first_publishes_a_new_version_once_and_never_downloads() {
     let source = FakeSource::answering(vec![
         Err("offline".to_owned()),
         Ok(Some(release("0.6.0"))),
@@ -185,37 +209,86 @@ fn watching_checks_at_once_publishes_a_new_version_once_and_never_downloads() {
     ]);
     let root = tempfile::tempdir().unwrap();
     let checker = Checker::new(&source, version("0.5.0"), downloads_folder(&root));
-    let (stop_sender, stop) = channel::<()>();
-    let published = Cell::new(Vec::new());
 
-    watch(&checker, &stop, Duration::ZERO, |found| {
-        let mut seen = published.take();
-        seen.push(found);
-        let done = seen.len() == 2;
-        published.set(seen);
-        if done {
-            stop_sender.send(()).unwrap();
-        }
-    });
+    let (waits, published) = watched(&checker, &Schedule::STANDARD, 5);
 
-    assert_eq!(published.take(), [version("0.6.0"), version("0.7.0")]);
+    assert_eq!(waits[0], FIRST_CHECK_DELAY);
+    assert_eq!(published, [version("0.6.0"), version("0.7.0")]);
     assert_eq!(source.checks.get(), 5);
     assert!(source.downloads.borrow().is_empty());
 }
 
 #[test]
-fn watching_ends_when_told_to_stop() {
+fn a_failed_check_is_retried_after_1_5_15_and_60_minutes_then_every_6_hours() {
+    let source = FakeSource::answering(vec![Err("no network".to_owned())]);
+    let root = tempfile::tempdir().unwrap();
+    let checker = Checker::new(&source, version("0.5.0"), downloads_folder(&root));
+
+    let (waits, _) = watched(&checker, &Schedule::STANDARD, 6);
+
+    assert_eq!(
+        waits,
+        [
+            Duration::from_secs(90),
+            MINUTE,
+            5 * MINUTE,
+            15 * MINUTE,
+            60 * MINUTE,
+            CHECK_INTERVAL,
+            CHECK_INTERVAL,
+        ]
+    );
+}
+
+#[test]
+fn a_successful_check_resets_the_retries() {
+    let source = FakeSource::answering(vec![
+        Err("offline".to_owned()),
+        Err("offline".to_owned()),
+        Ok(None),
+        Err("offline".to_owned()),
+        Ok(None),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let checker = Checker::new(&source, version("0.5.0"), downloads_folder(&root));
+
+    let (waits, _) = watched(&checker, &Schedule::STANDARD, 5);
+
+    assert_eq!(
+        waits,
+        [
+            FIRST_CHECK_DELAY,
+            MINUTE,
+            5 * MINUTE,
+            CHECK_INTERVAL,
+            MINUTE,
+            CHECK_INTERVAL,
+        ]
+    );
+}
+
+#[test]
+fn the_schedule_starts_after_90_seconds_and_retries_before_returning_to_6_hours() {
+    assert_eq!(FIRST_CHECK_DELAY, Duration::from_secs(90));
+    assert_eq!(RETRY_DELAYS, [MINUTE, 5 * MINUTE, 15 * MINUTE, 60 * MINUTE]);
+    let schedule = Schedule::STANDARD;
+    assert_eq!(schedule.delay_after(0), CHECK_INTERVAL);
+    assert_eq!(schedule.delay_after(1), MINUTE);
+    assert_eq!(schedule.delay_after(4), 60 * MINUTE);
+    assert_eq!(schedule.delay_after(5), CHECK_INTERVAL);
+    assert_eq!(schedule.delay_after(u32::MAX), CHECK_INTERVAL);
+}
+
+#[test]
+fn watching_ends_when_told_to_stop_even_before_the_first_check() {
     let source = FakeSource::default();
     let root = tempfile::tempdir().unwrap();
     let checker = Checker::new(&source, version("0.5.0"), downloads_folder(&root));
-    let (stop_sender, stop) = channel::<()>();
-    drop(stop_sender);
 
-    watch(&checker, &stop, CHECK_INTERVAL, |_| {
-        panic!("nothing to publish")
-    });
+    let (waits, _) = watched(&checker, &Schedule::STANDARD, 0);
 
-    assert_eq!(source.checks.get(), 1);
+    assert_eq!(waits, [FIRST_CHECK_DELAY]);
+    assert_eq!(source.checks.get(), 0);
 }
 
 #[test]
@@ -390,13 +463,15 @@ fn a_post_quantum_signature_like_the_release_keys_verifies_and_binds_the_version
 
     verify_setup(SETUP, &signature, &signer.verifier(), &version("0.6.0")).unwrap();
     assert!(verify_setup(SETUP, &signature, &signer.verifier(), &version("0.6.1")).is_err());
-    assert!(verify_setup(
-        b"MZ other",
-        &signature,
-        &signer.verifier(),
-        &version("0.6.0")
-    )
-    .is_err());
+    assert!(
+        verify_setup(
+            b"MZ other",
+            &signature,
+            &signer.verifier(),
+            &version("0.6.0")
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -459,7 +534,7 @@ fn applying_downloads_verifies_and_runs_the_setup_from_the_downloads_folder() {
 
     let applied = checker.apply(|setup| launches.launch(setup)).unwrap();
 
-    assert_eq!(applied, version("0.6.0"));
+    assert_eq!(applied.version(), &version("0.6.0"));
     let runs = launches.runs.borrow();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].0, folder.join("Dongleless-Setup-0.6.0.exe"));
@@ -669,7 +744,8 @@ fn the_verified_setup_cannot_be_changed_and_still_starts() {
     let checker =
         Checker::new(&source, version("0.5.0"), folder.clone()).with_public_key(signer.verifier());
 
-    checker
+    let setup = folder.join("Dongleless-Setup-0.6.0.exe");
+    let installed = checker
         .apply(|setup| {
             assert!(
                 std::fs::OpenOptions::new().write(true).open(setup).is_err(),
@@ -687,4 +763,277 @@ fn the_verified_setup_cannot_be_changed_and_still_starts() {
                 .map_err(|error| format!("the setup did not start: {error}"))
         })
         .unwrap();
+
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&setup)
+            .is_err(),
+        "the setup opened for writing after it started"
+    );
+    drop(installed);
+    // Windows also refuses to write a program while it runs, so wait for it to exit.
+    let writable = (0..100).any(|_| {
+        let opened = std::fs::OpenOptions::new().write(true).open(&setup).is_ok();
+        if !opened {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        opened
+    });
+    assert!(
+        writable,
+        "the setup stayed locked after the handle was dropped"
+    );
+}
+
+#[test]
+fn versions_are_three_plain_numbers_compared_numerically() {
+    assert_eq!(version("0.6.0").to_string(), "0.6.0");
+    assert!(version("0.10.0") > version("0.9.9"));
+    assert!(version("1.0.0") > version("0.99.99"));
+    assert!(version("0.6.1") > version("0.6.0"));
+    assert_eq!(version("0.6.0"), version("0.6.0"));
+    for refused in [
+        "",
+        "nightly",
+        "1",
+        "1.2",
+        "1.2.3.4",
+        "1.2.x",
+        "01.2.3",
+        "1.02.3",
+        "1.2.-3",
+        "+1.2.3",
+        "1.2.3-rc.1",
+        "1.2.3+build",
+        " 1.2.3",
+        "1..3",
+        "99999999999999999999.0.0",
+    ] {
+        assert!(Version::parse(refused).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn the_running_version_is_the_one_in_cargo_toml() {
+    assert_eq!(
+        dongleless::update::current_version().to_string(),
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+type Answer<'a> = (&'a str, u16, Option<&'a str>, &'a [u8]);
+
+/// Serves each address from a script, writing the body of a success into the sink.
+fn scripted(
+    answers: &[Answer<'_>],
+    sink: &mut Vec<u8>,
+    asked: &mut Vec<String>,
+) -> Result<(), String> {
+    fetch(ASSET, |url| {
+        asked.push(url.to_owned());
+        let (_, status, location, body) = answers
+            .iter()
+            .find(|(served, ..)| *served == url)
+            .ok_or_else(|| format!("nothing at {url}"))?;
+        if (200..300).contains(status) {
+            sink.extend_from_slice(body);
+        }
+        Ok(Response {
+            status: *status,
+            location: location.map(str::to_owned),
+        })
+    })
+}
+
+#[test]
+fn fetching_follows_a_redirect_to_github_storage() {
+    let (mut sink, mut asked) = (Vec::new(), Vec::new());
+
+    scripted(
+        &[
+            (ASSET, 302, Some(STORAGE), b""),
+            (STORAGE, 200, None, b"MZ"),
+        ],
+        &mut sink,
+        &mut asked,
+    )
+    .unwrap();
+
+    assert_eq!(sink, b"MZ");
+    assert_eq!(asked, [ASSET, STORAGE]);
+}
+
+#[test]
+fn fetching_refuses_a_redirect_outside_github_without_asking_it() {
+    let (mut sink, mut asked) = (Vec::new(), Vec::new());
+
+    let refused = scripted(
+        &[
+            (ASSET, 302, Some("https://evil.example/x.exe"), b""),
+            ("https://evil.example/x.exe", 200, None, b"evil"),
+        ],
+        &mut sink,
+        &mut asked,
+    );
+
+    assert!(refused.is_err());
+    assert_eq!(asked, [ASSET]);
+    assert!(sink.is_empty());
+}
+
+#[test]
+fn fetching_stops_after_too_many_redirects_or_an_error_status() {
+    let loop_to_itself = [(ASSET, 302, Some(ASSET), &b""[..])];
+    let (mut sink, mut asked) = (Vec::new(), Vec::new());
+    assert!(scripted(&loop_to_itself, &mut sink, &mut asked).is_err());
+    assert_eq!(asked.len(), MAX_REDIRECTS + 1);
+
+    let missing = [(ASSET, 404, None, &b"not found"[..])];
+    let (mut sink, mut asked) = (Vec::new(), Vec::new());
+    assert!(scripted(&missing, &mut sink, &mut asked).is_err());
+    assert!(sink.is_empty());
+}
+
+#[test]
+fn fetching_never_asks_an_address_outside_github() {
+    let mut asked = 0;
+    let refused = fetch("https://evil.example/x", |_| {
+        asked += 1;
+        Ok(Response {
+            status: 200,
+            location: None,
+        })
+    });
+
+    assert!(refused.is_err());
+    assert_eq!(asked, 0);
+}
+
+#[test]
+fn an_https_address_splits_into_host_and_path() {
+    assert_eq!(
+        split_https_url("https://api.github.com/repos/x/releases/latest"),
+        Some(("api.github.com", "/repos/x/releases/latest"))
+    );
+    assert_eq!(
+        split_https_url("HTTPS://objects.githubusercontent.com/a/1?sig=b&x=%20"),
+        Some(("objects.githubusercontent.com", "/a/1?sig=b&x=%20"))
+    );
+    for refused in [
+        "http://github.com/x",
+        "https://github.com",
+        "https:///x",
+        "https://user@github.com/x",
+        "https://github.com:8443/x",
+        "https://github.com/x#fragment",
+        "https://github.com/x y",
+        "ftp://github.com/x",
+    ] {
+        assert_eq!(split_https_url(refused), None, "{refused}");
+    }
+}
+
+/// Hands out `body` in reads of at most `chunk` bytes.
+fn reader(body: &[u8], chunk: usize) -> impl FnMut(&mut [u8]) -> Result<usize, HttpError> + '_ {
+    let mut offset = 0;
+    move |buffer: &mut [u8]| {
+        let size = chunk.min(buffer.len()).min(body.len() - offset);
+        buffer[..size].copy_from_slice(&body[offset..offset + size]);
+        offset += size;
+        Ok(size)
+    }
+}
+
+fn limits(max_bytes: u64) -> Limits {
+    Limits {
+        max_bytes,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn a_body_is_streamed_to_the_sink_up_to_its_limit() {
+    let body = vec![7u8; 100_000];
+    let mut sink = Vec::new();
+
+    let copied = copy_body(reader(&body, 3000), &mut sink, &limits(100_000)).unwrap();
+
+    assert_eq!(copied, 100_000);
+    assert_eq!(sink, body);
+}
+
+#[test]
+fn a_body_over_its_limit_is_refused() {
+    let body = vec![7u8; 1001];
+    let mut sink = Vec::new();
+
+    let refused = copy_body(reader(&body, 300), &mut sink, &limits(1000));
+
+    assert!(
+        matches!(refused, Err(HttpError::TooLarge(1000))),
+        "{refused:?}"
+    );
+    assert!(sink.len() <= 1000);
+}
+
+#[test]
+fn a_body_that_takes_too_long_is_refused() {
+    let body = vec![7u8; 10];
+    let mut sink = Vec::new();
+    let slow = Limits {
+        total: Duration::ZERO,
+        ..Limits::default()
+    };
+
+    let refused = copy_body(reader(&body, 1), &mut sink, &slow);
+
+    assert!(matches!(refused, Err(HttpError::TimedOut)), "{refused:?}");
+}
+
+#[test]
+fn each_phase_of_a_request_has_its_own_timeout() {
+    let limits = Limits::default();
+    for phase in [limits.resolve, limits.connect, limits.send, limits.receive] {
+        assert!(
+            phase > Duration::ZERO && phase <= Duration::from_secs(60),
+            "{phase:?}"
+        );
+    }
+    assert!(limits.total >= limits.receive);
+}
+
+/// Every other test fakes the transport: this one runs the real WinHTTP request against
+/// GitHub, because a broken updater could never deliver its own fix.
+#[cfg(windows)]
+#[test]
+fn winhttp_reaches_github_and_leaves_redirects_to_the_updater() {
+    use dongleless::update::{GithubReleases, ReleaseSource, fetch, is_allowed_url};
+    use dongleless::win32::http;
+
+    // Shared CI addresses can run out of anonymous API requests; a 403 or 429 still proves
+    // that the request was sent and its status read.
+    match GithubReleases::new().latest() {
+        Ok(release) => assert!(release.is_some()),
+        Err(error) => assert!(
+            error.ends_with("answered 403") || error.ends_with("answered 429"),
+            "{error}"
+        ),
+    }
+
+    let asset = "https://github.com/aeternus-oss/dongleless/releases/download/v0.5.0/SHA256SUMS";
+    let mut statuses = Vec::new();
+    let mut body = Vec::new();
+    fetch(asset, |url| {
+        let response = http::get(url, &mut body, &Limits::default()).map_err(|e| e.to_string())?;
+        if let Some(location) = &response.location {
+            assert!(is_allowed_url(location), "{location}");
+        }
+        statuses.push(response.status);
+        Ok(response)
+    })
+    .unwrap();
+
+    assert_eq!(statuses.first(), Some(&302), "{statuses:?}");
+    assert!(!body.is_empty());
 }

@@ -1,5 +1,8 @@
 # Keep the Windows program self-contained and lean on the stable toolchain
 
+- Status: Accepted
+- Date: 2026-12-17
+
 A clean Windows lacks the Visual C++ runtime, and a user who sees "VCRUNTIME140.dll was not found" has no way forward. The program also carried libraries for work Windows or the build can do.
 
 `Dongleless.exe` links the C runtime statically. Translations are compiled into static tables at build time, so the Fluent crates are no runtime dependency. The update check uses WinHTTP, which follows the system proxy, instead of `ureq` and `native-tls`.

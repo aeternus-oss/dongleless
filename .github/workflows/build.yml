@@ -3,10 +3,17 @@ name: Build and release
 on:
   pull_request:
   push:
+    branches: [main]
     tags:
       - "v*"
 
 permissions: {}
+
+# A new push to a pull request cancels its older run. Every other run has its own group:
+# GitHub drops the older pending run of a shared group even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   zizmor:
@@ -16,6 +23,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -24,6 +35,191 @@ jobs:
         with:
           version: 1.33.1
           advanced-security: false
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch, verify and install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          folder="$RUNNER_TEMP/actionlint"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --output "$folder/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$archive"
+          echo "$ACTIONLINT_SHA256  $folder/$archive" | sha256sum -c -
+          tar -xzf "$folder/$archive" -C "$folder" actionlint
+          echo "$folder" >> "$GITHUB_PATH"
+
+      # actionlint does not know GitHub's self-repository `uses: $/...` form yet; zizmor asks for it.
+      - name: Lint the workflows with actionlint
+        run: actionlint -color -ignore 'reusable workflow call "\$/\.github/workflows/'
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch, verify and install lychee
+        env:
+          LYCHEE_VERSION: 0.24.2
+          LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+        run: |
+          archive="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          folder="$RUNNER_TEMP/lychee"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --output "$folder/$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v$LYCHEE_VERSION/$archive"
+          echo "$LYCHEE_SHA256  $folder/$archive" | sha256sum -c -
+          tar -xzf "$folder/$archive" -C "$folder" --strip-components=1 lychee-x86_64-unknown-linux-gnu/lychee
+          echo "$folder" >> "$GITHUB_PATH"
+
+      # Offline: every relative link and #anchor in the Markdown files must resolve inside the
+      # repository. `../../releases` links point at the GitHub releases page, not a file.
+      - name: Check Markdown links and anchors
+        run: git ls-files -z '*.md' | xargs -0 lychee --offline --include-fragments --no-progress --exclude '/releases$'
+
+  pr-title:
+    name: PR title
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      # The squash commit takes the PR title, so it must read like every other commit:
+      # `type(scope)!: <gitmoji> subject`.
+      - name: Check the title is a gitmoji conventional commit
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: ([^\x00-\x7F]+|:[a-z0-9_+-]+:) \S.*$'
+          if ! LC_ALL=C.UTF-8 grep -qP "$pattern" <<<"$PR_TITLE"; then
+            echo "::error::The PR title must look like 'feat: ✨ add something' (type, optional scope, gitmoji, subject)."
+            exit 1
+          fi
+
+  dependency-review:
+    name: dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, rust]
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  # The gitleaks scan of the full history, once per run of this workflow.
+  secrets:
+    name: secrets
+    uses: $/.github/workflows/secrets.yml
+    permissions:
+      contents: read
+
+  linux:
+    name: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A release tag builds without the cache, so a poisoned cache never reaches a release.
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint with clippy
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      - name: Run tests
+        shell: bash
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test-output.txt"
+
+      - name: Upload the test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-output-linux
+          path: ${{ runner.temp }}/test-output.txt
+          if-no-files-found: ignore
 
   build:
     name: build
@@ -38,21 +234,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # rust-toolchain.toml pins the version, its components and the Windows target.
       - name: Set up the Rust toolchain
-        shell: pwsh
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target x86_64-pc-windows-msvc --no-self-update
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          rustup default stable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: rustup toolchain install
 
-      - name: Install cargo-audit and cargo-about
-        shell: pwsh
-        run: |
-          cargo install --locked cargo-audit@0.23.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo install --locked cargo-about@0.9.3 --features cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # A release tag builds without the cache, so a poisoned cache never reaches a release.
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      # Prebuilt binaries, checked against the checksums install-action pins.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3,cargo-about@0.9.3
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -61,10 +256,20 @@ jobs:
         run: cargo clippy --workspace --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace --locked
+        shell: bash
+        run: cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test-output.txt"
 
-      - name: Audit the dependencies
-        run: cargo audit
+      - name: Upload the test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-output-windows
+          path: ${{ runner.temp }}/test-output.txt
+          if-no-files-found: ignore
+
+      # RustSec advisories, the licenses of about.toml and crates.io as the only source (deny.toml).
+      - name: Check advisories, licenses and sources
+        run: cargo deny --locked check advisories licenses sources
 
       - name: Choose version
         id: version
@@ -92,6 +297,16 @@ jobs:
 
       - name: Fail a program above 6 MiB
         run: cargo run --locked -p xtask -- size-gate target/x86_64-pc-windows-msvc/release/Dongleless.exe
+
+      - name: Write the largest crates to the job summary
+        shell: pwsh
+        run: |
+          cargo install --locked cargo-bloat@0.12.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $crates = cargo bloat --release --locked --target x86_64-pc-windows-msvc -p Dongleless --bin Dongleless --crates -n 20 --target-dir target/bloat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $rows = @('## Largest crates', '', '```') + $crates + @('```', '')
+          $rows -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
       - name: Check the license texts
         shell: pwsh
@@ -188,20 +403,128 @@ jobs:
           if ($null -ne (Get-ItemProperty -Path $runKey -ErrorAction SilentlyContinue).Dongleless) { throw 'The uninstaller left the sign-in entry' }
           if (-not (Test-Path $marker)) { throw "The uninstaller removed the data folder $data" }
 
-      # A release setup is always signed: a tag without the signing secret fails here. The
-      # trusted comment binds the version, and the key must be the one the program embeds.
-      - name: Sign the setup with minisign
-        if: startsWith(github.ref, 'refs/tags/v')
+      # Installs the latest release silently and lets it start its tray, then runs the new setup
+      # with the arguments the tray's updater uses (src/update.rs SETUP_ARGUMENTS). Exactly one
+      # tray must run afterwards, from the same folder, print the new version and keep the same
+      # sign-in entry. Uninstalling while that tray runs must leave no file in the folder.
+      - name: Upgrade the previous release to the new setup
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.version.outputs.value }}
-          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:MINISIGN_KEY)) { throw 'The MINISIGN_KEY secret is missing: a release setup must be signed' }
-          cargo run --locked -p xtask -- sign-setup "dist/Dongleless-Setup-$env:APP_VERSION.exe" $env:APP_VERSION
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $downloads = Join-Path $env:RUNNER_TEMP 'previous-release'
+          New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+          gh release download --repo aeternus-oss/dongleless --pattern 'Dongleless-Setup-*.exe' --pattern SHA256SUMS --dir $downloads
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe.minisig")) { throw 'The signature was not written' }
+          $previous = Get-ChildItem -Path $downloads -Filter 'Dongleless-Setup-*.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $previous) { throw 'The latest release has no setup' }
+          $name = Split-Path -Leaf $previous
+          $listed = Get-Content (Join-Path $downloads 'SHA256SUMS') | Where-Object { $_.EndsWith(" $name") -or $_.EndsWith("*$name") } | Select-Object -First 1
+          if (-not $listed) { throw "SHA256SUMS does not list $name" }
+          $actual = (Get-FileHash -Path $previous -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $listed.Split(' ')[0]) { throw "$previous does not match SHA256SUMS" }
+          Write-Output "Previous release: $name"
+          $previousLog = Join-Path $env:RUNNER_TEMP 'previous-setup.log'
+          $setup = Start-Process $previous -ArgumentList ($quiet + @('/SP-', "/LOG=`"$previousLog`"")) -PassThru
+          $null = $setup.Handle
+          if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The previous setup did not exit' }
+          if ($setup.ExitCode -ne 0) { Get-Content $previousLog -Tail 40; throw "The previous setup exited with $($setup.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Dongleless'
+          $installed = Join-Path $folder 'Dongleless.exe'
+          $tray = $null
+          foreach ($attempt in 1..30) {
+            $tray = Get-Process -Name Dongleless -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | Select-Object -First 1
+            if ($tray) { break }
+            Start-Sleep -Seconds 1
+          }
+          if (-not $tray) { throw 'The previous release did not start its tray' }
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $entryBefore = Get-ItemPropertyValue -Path $runKey -Name Dongleless
+          $updaterArguments = @('/SILENT', '/SP-', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $updateLog = Join-Path $env:RUNNER_TEMP 'update.log'
+          $update = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList ($updaterArguments + @("/LOG=`"$updateLog`"")) -PassThru
+          $null = $update.Handle
+          if (-not $update.WaitForExit(300000)) { $update.Kill(); throw 'The new setup did not exit' }
+          if ($update.ExitCode -ne 0) { Get-Content $updateLog -Tail 40; throw "The new setup exited with $($update.ExitCode)" }
+          if (-not $tray.WaitForExit(30000)) { throw 'The tray of the previous release still runs' }
+          $trays = @()
+          foreach ($attempt in 1..30) {
+            $trays = @(Get-Process -Name Dongleless -ErrorAction SilentlyContinue)
+            if ($trays.Count -ge 1) { break }
+            Start-Sleep -Seconds 1
+          }
+          # A second tray would start within these seconds.
+          Start-Sleep -Seconds 5
+          $trays = @(Get-Process -Name Dongleless -ErrorAction SilentlyContinue)
+          if ($trays.Count -ne 1) { throw "$($trays.Count) Dongleless processes run after the upgrade, expected 1" }
+          if ($trays[0].Path -ne $installed) { throw "The tray runs $($trays[0].Path), expected $installed" }
+          $output = Join-Path $env:RUNNER_TEMP 'upgraded-version.txt'
+          $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
+          $null = $program.Handle
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 0) { throw "Dongleless.exe exited with $($program.ExitCode)" }
+          $printed = (Get-Content -Raw $output).Trim()
+          Write-Output "Upgraded to $printed"
+          if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+          $entryAfter = Get-ItemPropertyValue -Path $runKey -Name Dongleless
+          if ($entryAfter -ne $entryBefore) { throw "The sign-in entry changed from $entryBefore to $entryAfter" }
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1'
+          $uninstaller = (Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString).Trim('"')
+          $uninstallLog = Join-Path $env:RUNNER_TEMP 'upgraded-uninstall.log'
+          $uninstall = Start-Process $uninstaller -ArgumentList ($quiet + @("/LOG=`"$uninstallLog`"")) -PassThru
+          $null = $uninstall.Handle
+          if (-not $uninstall.WaitForExit(300000)) { $uninstall.Kill(); throw 'The uninstaller did not exit' }
+          if ($uninstall.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 40; throw "The uninstaller exited with $($uninstall.ExitCode)" }
+          foreach ($attempt in 1..60) {
+            $emptied = -not (Get-ChildItem -Path $folder -Recurse -Force -ErrorAction SilentlyContinue)
+            if (-not (Test-Path $uninstallKey) -and $emptied) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
+          if (Get-Process -Name Dongleless -ErrorAction SilentlyContinue) { throw 'The uninstaller left Dongleless running' }
+          $left = Get-ChildItem -Path $folder -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($left) { throw "The uninstaller left $left in $folder" }
+
+      # Installs into a folder whose name is not ASCII, runs --version from there and uninstalls.
+      - name: Install into a folder with non-ASCII characters
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $quiet = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Dönglelèss Ñandú 测试'
+          $installed = Join-Path $folder 'Dongleless.exe'
+          $setupLog = Join-Path $env:RUNNER_TEMP 'non-ascii-setup.log'
+          $setup = Start-Process "dist/Dongleless-Setup-$env:APP_VERSION.exe" -ArgumentList ($quiet + @('/SP-', "/DIR=`"$folder`"", "/LOG=`"$setupLog`"")) -PassThru
+          $null = $setup.Handle
+          if (-not $setup.WaitForExit(300000)) { $setup.Kill(); throw 'The setup did not exit' }
+          if ($setup.ExitCode -ne 0) { Get-Content $setupLog -Tail 40; throw "The setup exited with $($setup.ExitCode)" }
+          if (-not (Test-Path -LiteralPath $installed)) { throw "$installed is missing" }
+          $output = Join-Path $env:RUNNER_TEMP 'non-ascii-version.txt'
+          $program = Start-Process $installed -ArgumentList '--version' -RedirectStandardOutput $output -NoNewWindow -PassThru
+          $null = $program.Handle
+          if (-not $program.WaitForExit(60000)) { $program.Kill(); throw 'Dongleless.exe did not exit' }
+          if ($program.ExitCode -ne 0) { throw "Dongleless.exe exited with $($program.ExitCode)" }
+          $printed = (Get-Content -Raw $output).Trim()
+          Write-Output "$installed printed $printed"
+          if ($printed -ne $env:APP_VERSION) { throw "Dongleless.exe printed '$printed', expected '$env:APP_VERSION'" }
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1'
+          $uninstaller = (Get-ItemPropertyValue -Path $uninstallKey -Name UninstallString).Trim('"')
+          $uninstallLog = Join-Path $env:RUNNER_TEMP 'non-ascii-uninstall.log'
+          $uninstall = Start-Process $uninstaller -ArgumentList ($quiet + @("/LOG=`"$uninstallLog`"")) -PassThru
+          $null = $uninstall.Handle
+          if (-not $uninstall.WaitForExit(300000)) { $uninstall.Kill(); throw 'The uninstaller did not exit' }
+          if ($uninstall.ExitCode -ne 0) { Get-Content $uninstallLog -Tail 40; throw "The uninstaller exited with $($uninstall.ExitCode)" }
+          foreach ($attempt in 1..60) {
+            if (-not (Test-Path $uninstallKey)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content $uninstallLog -Tail 40 -ErrorAction SilentlyContinue
+          if (Test-Path $uninstallKey) { throw 'The uninstaller did not finish within 60 seconds' }
+          if (Test-Path -LiteralPath $installed) { throw "The uninstaller left $installed" }
 
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -210,6 +533,7 @@ jobs:
           output-file: dist/dongleless-${{ steps.version.outputs.value }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
+          syft-version: v1.57.2
 
       - name: Write the sizes to the job summary
         shell: pwsh
@@ -232,10 +556,285 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # The authenticode job sends this copy of the program to SignPath.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: Dongleless-${{ steps.version.outputs.value }}-program
+          path: target/x86_64-pc-windows-msvc/release/Dongleless.exe
+          if-no-files-found: error
+
+  # A release tag passes every gate before anything is signed or published: an annotated tag
+  # signed by a key its tagger registered on GitHub, a commit on main whose "CI passed" check
+  # is green, and a CHANGELOG.md section of the version, which becomes the release notes.
+  # The one required check of the main ruleset: it fails when any CI job failed or was
+  # cancelled. Jobs skipped by their own condition (PR-only checks on a push) count as passed.
+  ci-passed:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [zizmor, actionlint, docs, pr-title, dependency-review, codeql, secrets, linux, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Fail when a CI job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A CI job ended with '$result'"; exit 1 ;;
+            esac
+          done
+
+  release-gates:
+    name: release gates
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build xtask
+        run: cargo build --locked --release -p xtask
+
+      - name: Check the release gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: target/release/xtask release-gates "$REF_NAME"
+
+      - name: Write the changelog section of the version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: target/release/xtask changelog-section "${REF_NAME#v}" > "$RUNNER_TEMP/changelog-section.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/changelog-section.md
+          if-no-files-found: error
+
+  # Authenticode through SignPath, only once the repository variable SIGNPATH_ORGANIZATION_ID
+  # exists (docs/signing.md). Inno Setup signs its uninstaller while it compiles, so a first
+  # ISCC run only collects the unsigned uninstaller; SignPath signs it with the program, and a
+  # second run packs both into the setup, which SignPath then signs as well.
+  authenticode:
+    name: Sign the program and the setup with SignPath
+    needs: [build, release-gates]
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    env:
+      APP_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-program
+          path: ${{ runner.temp }}/authenticode/unsigned
+
+      - name: Fetch, verify and install Inno Setup 7
+        shell: pwsh
+        run: ./installer/fetch-innosetup.ps1 -Destination "$env:RUNNER_TEMP\innosetup"
+
+      # ISCC runs this sign tool on the uninstaller and on the finished setup. It copies the
+      # uninstaller out in collect mode and puts the SignPath signed one back in signed mode;
+      # it leaves the setup alone, which SignPath signs afterwards.
+      - name: Write the uninstaller sign tool
+        shell: pwsh
+        run: |
+          $tool = @'
+          param([string] $File)
+          if ((Split-Path -Leaf $File) -notlike 'uninst*') { exit 0 }
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          if ($env:UNINSTALLER_SIGN_MODE -eq 'collect') {
+            Copy-Item -LiteralPath $File -Destination (Join-Path $folder 'unsigned\Uninstaller.exe') -Force
+          } elseif ($env:UNINSTALLER_SIGN_MODE -eq 'signed') {
+            Copy-Item -LiteralPath (Join-Path $folder 'signed\Uninstaller.exe') -Destination $File -Force
+          } else {
+            throw "Unknown UNINSTALLER_SIGN_MODE '$env:UNINSTALLER_SIGN_MODE'"
+          }
+          '@
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1') -Value $tool -Encoding utf8
+
+      # ISCC stops after the sign tool because the uninstaller it collects has no signature yet.
+      - name: Collect the unsigned uninstaller
+        shell: pwsh
+        run: |
+          $env:UNINSTALLER_SIGN_MODE = 'collect'
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $tool = Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1'
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" "/DProgramExe=$folder\unsigned\Dongleless.exe" /DSignTool=uninstaller "/Suninstaller=pwsh -NoProfile -NonInteractive -File `$q$tool`$q `$f" "/O$folder\collect" installer/dongleless.iss
+          if (-not (Test-Path (Join-Path $folder 'unsigned\Uninstaller.exe'))) { throw 'ISCC did not hand over the uninstaller' }
+          exit 0
+
+      - id: unsigned-program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-unsigned-program
+          path: ${{ runner.temp }}/authenticode/unsigned/
+          if-no-files-found: error
+
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: dongleless
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: program
+          github-artifact-id: ${{ steps.unsigned-program.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/authenticode/signed
+
+      - name: Build the setup from the signed program and uninstaller
+        shell: pwsh
+        run: |
+          $env:UNINSTALLER_SIGN_MODE = 'signed'
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $tool = Join-Path $env:RUNNER_TEMP 'uninstaller-sign-tool.ps1'
+          & "$env:RUNNER_TEMP\innosetup\ISCC.exe" "/DAppVersion=$env:APP_VERSION" "/DProgramExe=$folder\signed\Dongleless.exe" /DSignTool=uninstaller "/Suninstaller=pwsh -NoProfile -NonInteractive -File `$q$tool`$q `$f" installer/dongleless.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist/Dongleless-Setup-$env:APP_VERSION.exe")) { throw 'ISCC did not write the setup' }
+
+      - id: unsigned-setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-unsigned-setup
+          path: dist/Dongleless-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: dongleless
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}/authenticode/signed-setup
+
+      - name: Check the Authenticode signatures
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'authenticode'
+          $files = @(
+            (Join-Path $folder 'signed\Dongleless.exe'),
+            (Join-Path $folder 'signed\Uninstaller.exe'),
+            (Join-Path $folder "signed-setup\Dongleless-Setup-$env:APP_VERSION.exe")
+          )
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            Write-Output "$file $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "$file has no valid Authenticode signature: $($signature.StatusMessage)" }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-authenticode
+          path: ${{ runner.temp }}/authenticode/signed-setup/Dongleless-Setup-${{ needs.build.outputs.version }}.exe
+          if-no-files-found: error
+
+  # The minisign key lives in the protected release environment and reaches one step only.
+  # The signer is xtask from the tagged commit, which release-gates found on main, built here
+  # without any cache before the key step; nothing the build job made is ever run here.
+  sign:
+    name: sign
+    needs: [build, release-gates, authenticode]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release-gates.result == 'success' && (needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    env:
+      APP_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the signer
+        run: cargo build --locked --release -p xtask
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}
+          path: ${{ runner.temp }}/assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-authenticode
+          path: ${{ runner.temp }}/authenticode
+
+      - name: Use the Authenticode signed setup
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        run: mv -f "$RUNNER_TEMP/authenticode/Dongleless-Setup-$APP_VERSION.exe" "$RUNNER_TEMP/assets/Dongleless-Setup-$APP_VERSION.exe"
+
+      - name: Note an unsigned build
+        if: vars.SIGNPATH_ORGANIZATION_ID == ''
+        run: echo "::notice title=Unsigned build::SIGNPATH_ORGANIZATION_ID is not set, so the program and the setup of this release carry no Authenticode signature. docs/signing.md turns signing on."
+
+      # A release setup is always signed: a tag without the secret fails here. The trusted
+      # comment binds the version, and the key must be the one src/update.rs embeds.
+      - name: Sign the setup with minisign
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          if [ -z "$MINISIGN_KEY" ]; then
+            echo "::error::The MINISIGN_KEY secret of the release environment is missing: a release setup must be signed"
+            exit 1
+          fi
+          setup="$RUNNER_TEMP/assets/Dongleless-Setup-$APP_VERSION.exe"
+          target/release/xtask sign-setup "$setup" "$APP_VERSION"
+          test -f "$setup.minisig" || { echo "::error::The signature was not written"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Dongleless-${{ needs.build.outputs.version }}-signed
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+
   release:
     name: Publish the release
-    needs: [zizmor, build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [zizmor, build, release-gates, sign]
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.zizmor.result == 'success' && needs.build.result == 'success' && needs.release-gates.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -243,10 +842,27 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Dongleless-${{ needs.build.outputs.version }}
+          name: Dongleless-${{ needs.build.outputs.version }}-signed
           path: ${{ runner.temp }}/assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes
+
+      # The same setup without the version in its name, so a link to
+      # releases/latest/download/Dongleless-Setup.exe always gives the newest one.
+      - name: Copy the setup to the versionless name
+        env:
+          ASSETS_DIR: ${{ runner.temp }}/assets
+          VERSION: ${{ needs.build.outputs.version }}
+        run: cp -- "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" "$ASSETS_DIR/Dongleless-Setup.exe"
 
       # SHA256SUMS covers every file the release uploads.
       - name: Write SHA256SUMS
@@ -258,13 +874,14 @@ jobs:
           setup="Dongleless-Setup-$VERSION.exe"
           signature="$setup.minisig"
           sbom="dongleless-$VERSION.spdx.json"
-          for file in "$setup" "$signature" "$sbom"; do
+          latest="Dongleless-Setup.exe"
+          for file in "$setup" "$signature" "$sbom" "$latest"; do
             if [ ! -f "$file" ]; then
               echo "::error::$file is missing from the build artifact"
               exit 1
             fi
           done
-          sha256sum -- "$setup" "$signature" "$sbom" > SHA256SUMS
+          sha256sum -- "$setup" "$signature" "$sbom" "$latest" > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
@@ -274,14 +891,24 @@ jobs:
         with:
           subject-checksums: ${{ runner.temp }}/assets/SHA256SUMS
 
+      # The changelog section of the version comes first, then the fixed download-and-verify text.
       - name: Write the release notes
         env:
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
+          SECTION_FILE: ${{ runner.temp }}/release-notes/changelog-section.md
           VERSION: ${{ needs.build.outputs.version }}
           VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          cat > "$NOTES_FILE" <<NOTES
-          Download \`Dongleless-Setup-$VERSION.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu.
+          if [ ! -s "$SECTION_FILE" ]; then
+            echo "::error::The changelog section of $VERSION is missing or empty"
+            exit 1
+          fi
+          cat "$SECTION_FILE" > "$NOTES_FILE"
+          cat >> "$NOTES_FILE" <<NOTES
+
+          ## Download
+
+          Download \`Dongleless-Setup-$VERSION.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu. \`Dongleless-Setup.exe\` is the same file without the version in its name.
 
           If you have Dongleless 0.4 or earlier in C:\\Program Files\\Dongleless, the setup runs its uninstaller first.
 
@@ -308,6 +935,8 @@ jobs:
           NOTES
           fi
 
+      # Running this job again on a published release only warns: a published release is
+      # immutable, and its assets stay the ones the first run uploaded.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -316,20 +945,113 @@ jobs:
           ASSETS_DIR: ${{ runner.temp }}/assets
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
+          if gh release view "$REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning title=Release exists::The release $REF_NAME already exists, so nothing was published again"
+            exit 0
+          fi
           gh release create "$REF_NAME" \
             "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" \
             "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe.minisig" \
+            "$ASSETS_DIR/Dongleless-Setup.exe" \
             "$ASSETS_DIR/SHA256SUMS" \
             "$ASSETS_DIR/dongleless-$VERSION.spdx.json" \
             --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
-            --notes-file "$NOTES_FILE" --verify-tag
+            --notes-file "$NOTES_FILE" --verify-tag --latest
+
+  # Downloads what the release published, as a user would, and checks it: SHA256SUMS, the
+  # minisign signature the updater checks, the attestation of a public repository, and that
+  # releases/latest is the new tag.
+  smoke:
+    name: Check the published release
+    needs: [build, release]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the verifier
+        run: cargo build --locked --release -p xtask
+
+      # A public repository is read without a token, through the links the READMEs use.
+      - name: Download the published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          folder="$RUNNER_TEMP/published"
+          mkdir -p "$folder/latest"
+          if [ "$VISIBILITY" = "public" ]; then
+            release="https://github.com/$GITHUB_REPOSITORY/releases/download/$REF_NAME"
+            for name in "Dongleless-Setup-$VERSION.exe" "Dongleless-Setup-$VERSION.exe.minisig" Dongleless-Setup.exe SHA256SUMS "dongleless-$VERSION.spdx.json"; do
+              curl --fail --silent --show-error --location --retry 5 --output "$folder/$name" "$release/$name"
+            done
+            curl --fail --silent --show-error --location --retry 5 --output "$folder/latest/Dongleless-Setup.exe" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Dongleless-Setup.exe"
+          else
+            gh release download "$REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$folder"
+            cp -- "$folder/Dongleless-Setup.exe" "$folder/latest/Dongleless-Setup.exe"
+          fi
+
+      - name: Check SHA256SUMS
+        run: |
+          cd "$RUNNER_TEMP/published"
+          sha256sum -c SHA256SUMS
+          for name in "Dongleless-Setup-$VERSION.exe" "Dongleless-Setup-$VERSION.exe.minisig" Dongleless-Setup.exe "dongleless-$VERSION.spdx.json"; do
+            grep -q "  $name\$" SHA256SUMS || { echo "::error::SHA256SUMS does not list $name"; exit 1; }
+          done
+          cmp -- "Dongleless-Setup-$VERSION.exe" Dongleless-Setup.exe
+          cmp -- Dongleless-Setup.exe latest/Dongleless-Setup.exe
+
+      - name: Check the minisign signature
+        run: target/release/xtask verify-setup "$RUNNER_TEMP/published/Dongleless-Setup-$VERSION.exe" "$VERSION"
+
+      - name: Check the build provenance attestation
+        if: github.event.repository.visibility == 'public'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify "$RUNNER_TEMP/published/Dongleless-Setup-$VERSION.exe" --repo "$GITHUB_REPOSITORY"
+
+      - name: Check that releases/latest is the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          latest=""
+          for _ in 1 2 3 4 5 6; do
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$latest" = "$REF_NAME" ]; then
+              echo "releases/latest is $REF_NAME"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::releases/latest is $latest, not $REF_NAME"
+          exit 1
 
   # Komac cannot read the setups of Inno Setup 7.1, so this job fills the templates of winget/
   # with the release's checksum and submits them; docs/winget.md has the same steps.
   winget:
     name: Submit to winget
     needs: [build, release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # A skipped job further up the chain (authenticode) would skip this one
+    # too under the implicit success(), so the results are checked by name.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -337,6 +1059,10 @@ jobs:
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Skip winget without WINGET_TOKEN
         if: env.WINGET_TOKEN == ''
         run: echo "::notice::WINGET_TOKEN is not set, so winget was skipped"

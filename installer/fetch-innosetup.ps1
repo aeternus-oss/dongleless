@@ -1,5 +1,6 @@
 # Downloads the official Inno Setup 7.1.1 (64-bit edition) installer, checks
-# its SHA-256 and installs it silently into Destination, where ISCC.exe lands.
+# its SHA-256 and installs it silently for the current user, without administrator
+# rights, into Destination, where ISCC.exe lands.
 # Listed on https://jrsoftware.org/isdl.php; the hash matches the digest
 # GitHub reports for the release asset.
 param(
@@ -24,7 +25,7 @@ if ($actualSha256 -ne $ExpectedSha256) {
 
 $log = Join-Path $work 'innosetup-install.log'
 $arguments = @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/ALLUSERS',
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER',
     "/DIR=`"$Destination`"", "/LOG=`"$log`""
 )
 $install = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru

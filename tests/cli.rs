@@ -7,7 +7,10 @@ fn version_flag_prints_the_release_version_and_exits_zero() {
         .output()
         .expect("the binary starts");
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0.5.0");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 #[test]
@@ -39,4 +42,20 @@ fn quit_succeeds_when_nothing_runs() {
         .output()
         .expect("the binary starts");
     assert!(output.status.success());
+}
+
+/// A windows-subsystem program prints nothing to the shell that started it
+/// unless it attaches to that console first, which only Windows can show.
+#[test]
+fn every_printing_command_attaches_to_the_parent_console_first() {
+    let main = include_str!("../src/main.rs");
+    let dispatch = main
+        .split("fn dispatch(")
+        .nth(1)
+        .and_then(|rest| rest.split("fn attach_console()").next())
+        .expect("dispatch precedes attach_console in main.rs");
+    let printed = dispatch.matches("println!(").count();
+    let attached = dispatch.matches("attach_console();").count();
+    assert!(printed > 0);
+    assert_eq!(attached, printed, "{dispatch}");
 }

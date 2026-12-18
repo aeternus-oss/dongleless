@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use dongleless::cdp::{Debugger, DebuggerError};
 use dongleless::connect::{ConnectProcess, ConnectProcesses};
 use dongleless::inspect;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn install_connect(local_app_data: &Path, executable: &[u8]) -> PathBuf {
@@ -194,6 +194,48 @@ fn electron_with_fuses_reports_version_fuses_and_serial_hints() {
         })
     );
     assert_eq!(report["serial_hints"], json!([addon]));
+}
+
+fn pad_to(executable: &mut Vec<u8>, offset: usize) {
+    executable.resize(offset, b'x');
+}
+
+#[test]
+fn signatures_split_across_read_chunks_are_still_found() {
+    let root = TempDir::new().unwrap();
+    let mut executable = b"MZ".to_vec();
+    executable.extend(&FUSE_SENTINEL[..10]);
+    pad_to(&mut executable, 64 * 1024 - 2);
+    executable.extend(version_resource(5, 6, 7, 8));
+    pad_to(&mut executable, 128 * 1024 - FUSE_SENTINEL.len() - 2 - 4);
+    executable.extend(FUSE_SENTINEL);
+    executable.extend([1, 8]);
+    executable.extend(b"10r01r01");
+    pad_to(&mut executable, 192 * 1024 - 1);
+    executable.extend(version_resource(9, 9, 9, 9));
+    executable.extend(FUSE_SENTINEL);
+    executable.extend([2, 1, b'1']);
+    let folder = install_connect(root.path(), &executable);
+
+    let report = parsed_report(&folder);
+
+    assert_eq!(report["version"], "5.6.7.8");
+    assert_eq!(report["electron"]["fuse_version"], 1);
+    assert_eq!(report["electron"]["fuse_wire"], "10r01r01");
+}
+
+#[test]
+fn a_fuse_wire_cut_by_the_end_of_the_file_keeps_what_is_there() {
+    let root = TempDir::new().unwrap();
+    let mut executable = b"MZ".to_vec();
+    executable.extend(FUSE_SENTINEL);
+    executable.extend([1, 8]);
+    executable.extend(b"10");
+    let folder = install_connect(root.path(), &executable);
+
+    let report = parsed_report(&folder);
+
+    assert_eq!(report["electron"]["fuse_wire"], "10");
 }
 
 #[test]

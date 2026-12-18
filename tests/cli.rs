@@ -7,7 +7,10 @@ fn version_flag_prints_the_release_version_and_exits_zero() {
         .output()
         .expect("the binary starts");
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0.5.0");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        env!("CARGO_PKG_VERSION")
+    );
 }
 
 #[test]

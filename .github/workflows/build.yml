@@ -395,31 +395,44 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/Dongleless.exe
           if-no-files-found: error
 
-  # Only a commit that is already on main is signed: a tag on any other commit stops here.
-  tag-on-main:
-    name: tag on main
+  # A release tag passes every gate before anything is signed or published: an annotated tag
+  # signed by a key its tagger registered on GitHub, a commit on main whose "CI passed" check
+  # is green, and a CHANGELOG.md section of the version, which becomes the release notes.
+  release-gates:
+    name: release gates
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: read
+      checks: read
     steps:
-      - name: Check that the tagged commit is on main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build xtask
+        run: cargo build --locked --release -p xtask
+
+      - name: Check the release gates
         env:
           GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          status=$(gh api "repos/$REPOSITORY/compare/$COMMIT...main" --jq .status)
-          case "$status" in
-            identical|ahead)
-              echo "$COMMIT is on main"
-              ;;
-            *)
-              echo "::error::The tag points to $COMMIT, which is not on main (compare status: $status)"
-              exit 1
-              ;;
-          esac
+          REF_NAME: ${{ github.ref_name }}
+        run: target/release/xtask release-gates "$REF_NAME"
+
+      - name: Write the changelog section of the version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: target/release/xtask changelog-section "${REF_NAME#v}" > "$RUNNER_TEMP/changelog-section.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/changelog-section.md
+          if-no-files-found: error
 
   # Authenticode through SignPath, only once the repository variable SIGNPATH_ORGANIZATION_ID
   # exists (docs/signing.md). Inno Setup signs its uninstaller while it compiles, so a first
@@ -427,7 +440,7 @@ jobs:
   # second run packs both into the setup, which SignPath then signs as well.
   authenticode:
     name: Sign the program and the setup with SignPath
-    needs: [build, tag-on-main]
+    needs: [build, release-gates]
     if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
     runs-on: windows-2025
     timeout-minutes: 60
@@ -550,12 +563,12 @@ jobs:
           if-no-files-found: error
 
   # The minisign key lives in the protected release environment and reaches one step only.
-  # The signer is xtask from the tagged commit, which tag-on-main found on main, built here
+  # The signer is xtask from the tagged commit, which release-gates found on main, built here
   # without any cache before the key step; nothing the build job made is ever run here.
   sign:
     name: sign
-    needs: [build, tag-on-main, authenticode]
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.tag-on-main.result == 'success' && (needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped') }}
+    needs: [build, release-gates, authenticode]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release-gates.result == 'success' && (needs.authenticode.result == 'success' || needs.authenticode.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
@@ -616,10 +629,10 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [zizmor, build, sign]
+    needs: [zizmor, build, release-gates, sign]
     # A skipped job further up the chain (authenticode) would skip this one
     # too under the implicit success(), so the results are checked by name.
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.zizmor.result == 'success' && needs.build.result == 'success' && needs.sign.result == 'success' }}
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.zizmor.result == 'success' && needs.build.result == 'success' && needs.release-gates.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -632,6 +645,19 @@ jobs:
           name: Dongleless-${{ needs.build.outputs.version }}-signed
           path: ${{ runner.temp }}/assets
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes
+
+      # The same setup without the version in its name, so a link to
+      # releases/latest/download/Dongleless-Setup.exe always gives the newest one.
+      - name: Copy the setup to the versionless name
+        env:
+          ASSETS_DIR: ${{ runner.temp }}/assets
+          VERSION: ${{ needs.build.outputs.version }}
+        run: cp -- "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" "$ASSETS_DIR/Dongleless-Setup.exe"
+
       # SHA256SUMS covers every file the release uploads.
       - name: Write SHA256SUMS
         env:
@@ -642,13 +668,14 @@ jobs:
           setup="Dongleless-Setup-$VERSION.exe"
           signature="$setup.minisig"
           sbom="dongleless-$VERSION.spdx.json"
-          for file in "$setup" "$signature" "$sbom"; do
+          latest="Dongleless-Setup.exe"
+          for file in "$setup" "$signature" "$sbom" "$latest"; do
             if [ ! -f "$file" ]; then
               echo "::error::$file is missing from the build artifact"
               exit 1
             fi
           done
-          sha256sum -- "$setup" "$signature" "$sbom" > SHA256SUMS
+          sha256sum -- "$setup" "$signature" "$sbom" "$latest" > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
 
@@ -658,14 +685,24 @@ jobs:
         with:
           subject-checksums: ${{ runner.temp }}/assets/SHA256SUMS
 
+      # The changelog section of the version comes first, then the fixed download-and-verify text.
       - name: Write the release notes
         env:
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
+          SECTION_FILE: ${{ runner.temp }}/release-notes/changelog-section.md
           VERSION: ${{ needs.build.outputs.version }}
           VISIBILITY: ${{ github.event.repository.visibility }}
         run: |
-          cat > "$NOTES_FILE" <<NOTES
-          Download \`Dongleless-Setup-$VERSION.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu.
+          if [ ! -s "$SECTION_FILE" ]; then
+            echo "::error::The changelog section of $VERSION is missing or empty"
+            exit 1
+          fi
+          cat "$SECTION_FILE" > "$NOTES_FILE"
+          cat >> "$NOTES_FILE" <<NOTES
+
+          ## Download
+
+          Download \`Dongleless-Setup-$VERSION.exe\` and run it. It installs Dongleless $VERSION for your Windows user, without administrator rights. An installed Dongleless offers this update in its menu. \`Dongleless-Setup.exe\` is the same file without the version in its name.
 
           If you have Dongleless 0.4 or earlier in C:\\Program Files\\Dongleless, the setup runs its uninstaller first.
 
@@ -692,6 +729,8 @@ jobs:
           NOTES
           fi
 
+      # Running this job again on a published release only warns: a published release is
+      # immutable, and its assets stay the ones the first run uploaded.
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -700,13 +739,100 @@ jobs:
           ASSETS_DIR: ${{ runner.temp }}/assets
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
+          if gh release view "$REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::warning title=Release exists::The release $REF_NAME already exists, so nothing was published again"
+            exit 0
+          fi
           gh release create "$REF_NAME" \
             "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe" \
             "$ASSETS_DIR/Dongleless-Setup-$VERSION.exe.minisig" \
+            "$ASSETS_DIR/Dongleless-Setup.exe" \
             "$ASSETS_DIR/SHA256SUMS" \
             "$ASSETS_DIR/dongleless-$VERSION.spdx.json" \
             --repo "$GITHUB_REPOSITORY" --title "Dongleless $VERSION" \
-            --notes-file "$NOTES_FILE" --verify-tag
+            --notes-file "$NOTES_FILE" --verify-tag --latest
+
+  # Downloads what the release published, as a user would, and checks it: SHA256SUMS, the
+  # minisign signature the updater checks, the attestation of a public repository, and that
+  # releases/latest is the new tag.
+  smoke:
+    name: Check the published release
+    needs: [build, release]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Build the verifier
+        run: cargo build --locked --release -p xtask
+
+      # A public repository is read without a token, through the links the READMEs use.
+      - name: Download the published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          folder="$RUNNER_TEMP/published"
+          mkdir -p "$folder/latest"
+          if [ "$VISIBILITY" = "public" ]; then
+            release="https://github.com/$GITHUB_REPOSITORY/releases/download/$REF_NAME"
+            for name in "Dongleless-Setup-$VERSION.exe" "Dongleless-Setup-$VERSION.exe.minisig" Dongleless-Setup.exe SHA256SUMS "dongleless-$VERSION.spdx.json"; do
+              curl --fail --silent --show-error --location --retry 5 --output "$folder/$name" "$release/$name"
+            done
+            curl --fail --silent --show-error --location --retry 5 --output "$folder/latest/Dongleless-Setup.exe" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Dongleless-Setup.exe"
+          else
+            gh release download "$REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$folder"
+            cp -- "$folder/Dongleless-Setup.exe" "$folder/latest/Dongleless-Setup.exe"
+          fi
+
+      - name: Check SHA256SUMS
+        run: |
+          cd "$RUNNER_TEMP/published"
+          sha256sum -c SHA256SUMS
+          for name in "Dongleless-Setup-$VERSION.exe" "Dongleless-Setup-$VERSION.exe.minisig" Dongleless-Setup.exe "dongleless-$VERSION.spdx.json"; do
+            grep -q "  $name\$" SHA256SUMS || { echo "::error::SHA256SUMS does not list $name"; exit 1; }
+          done
+          cmp -- "Dongleless-Setup-$VERSION.exe" Dongleless-Setup.exe
+          cmp -- Dongleless-Setup.exe latest/Dongleless-Setup.exe
+
+      - name: Check the minisign signature
+        run: target/release/xtask verify-setup "$RUNNER_TEMP/published/Dongleless-Setup-$VERSION.exe" "$VERSION"
+
+      - name: Check the build provenance attestation
+        if: github.event.repository.visibility == 'public'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify "$RUNNER_TEMP/published/Dongleless-Setup-$VERSION.exe" --repo "$GITHUB_REPOSITORY"
+
+      - name: Check that releases/latest is the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          latest=""
+          for attempt in 1 2 3 4 5 6; do
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [ "$latest" = "$REF_NAME" ]; then
+              echo "releases/latest is $REF_NAME"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::releases/latest is $latest, not $REF_NAME"
+          exit 1
 
   # Komac cannot read the setups of Inno Setup 7.1, so this job fills the templates of winget/
   # with the release's checksum and submits them; docs/winget.md has the same steps.

@@ -4,6 +4,14 @@ All notable changes to Dongleless are listed here. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+You can now choose the language of Dongleless, whatever language Windows uses.
+
+### Added
+
+- The setup always shows the list of languages, with the Windows one already picked, and remembers your choice when you update.
+- A **Language** menu on the icon changes the language at once. **Same as Windows** goes back to following Windows.
+- The log says whether the language came from your choice or from Windows.
+
 ## [0.6.0] - 2026-12-18
 
 This version is easier to install, clearer about what it is doing and lighter on your PC.

@@ -42,7 +42,7 @@ Lovense Connect for Windows can already reach toys over your PC's own Bluetooth,
 3. If Windows shows a blue **Windows protected your PC** window (SmartScreen), choose **More info**, then **Run anyway**. The setup is not code-signed, so Windows does not know its publisher yet. Only do this with a file you downloaded from this repository's Releases page. If you want to be extra sure, you can [check the download](docs/user-guide.md#check-the-download).
 4. On the last page, leave **Open Dongleless** checked.
 
-These instructions describe version 0.6.0. The [user guide](docs/user-guide.md#install) has every detail, including how to upgrade from an older version.
+These instructions describe version 0.7.0. The [user guide](docs/user-guide.md#install) has every detail, including how to upgrade from an older version.
 
 ## Use
 

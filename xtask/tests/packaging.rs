@@ -282,11 +282,11 @@ fn the_icon_holds_every_size_from_16_to_256_pixels() {
 #[test]
 fn readmes_state_their_version_link_the_privacy_policy_and_need_no_hash_check_to_install() {
     for (name, install, version) in [
-        ("README.md", "## Install\n", "describe version 0.6.0."),
+        ("README.md", "## Install\n", "describe version 0.7.0."),
         (
             "README.es.md",
             "## Instalación\n",
-            "describen la versión 0.6.0.",
+            "describen la versión 0.7.0.",
         ),
     ] {
         let text = read(name);

@@ -1,6 +1,6 @@
 # Privacy policy
 
-This policy covers Dongleless, the Windows program in this repository. Last updated: 2026-12-18 (version 0.6.0).
+This policy covers Dongleless, the Windows program in this repository. Last updated: 2026-12-18 (version 0.7.0).
 
 **Dongleless collects no data.** It has no accounts, no telemetry, no analytics, no advertising and no crash reporting. The maintainer receives nothing from your PC.
 

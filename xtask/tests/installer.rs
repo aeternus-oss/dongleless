@@ -130,9 +130,14 @@ fn the_workflow_uninstalls_with_the_app_id_of_the_script() {
 }
 
 #[test]
-fn the_wizard_offers_every_program_language_and_asks_only_without_a_match() {
+fn the_wizard_offers_every_program_language_and_always_asks() {
     let script = script();
-    assert_eq!(setup_directive(&script, "ShowLanguageDialog"), "auto");
+    assert_eq!(setup_directive(&script, "ShowLanguageDialog"), "yes");
+    assert_eq!(
+        setup_directive(&script, "UsePreviousLanguage"),
+        "yes",
+        "an upgrade preselects the previous pick"
+    );
     let names: Vec<String> = section(&script, "Languages")
         .iter()
         .map(|entry| parameter(entry, "Name").expect("a language has a name"))
@@ -329,6 +334,52 @@ fn desktop_shortcut_and_start_with_windows_are_tasks_checked_by_default() {
         })
         .expect("unchecking the task removes the sign-in entry");
     assert!(cleared.contains("deletevalue"), "{cleared}");
+}
+
+#[test]
+fn an_interactive_setup_saves_the_language_choice_and_uninstalling_removes_it() {
+    let registry = section(&script(), "Registry");
+    let language = registry
+        .iter()
+        .find(|entry| parameter(entry, "ValueName").as_deref() == Some("Language"))
+        .expect("a Language value");
+    assert!(language.starts_with("Root: HKCU;"), "{language}");
+    assert_eq!(
+        parameter(language, "Subkey").as_deref(),
+        Some("Software\\Dongleless")
+    );
+    assert_eq!(parameter(language, "ValueType").as_deref(), Some("string"));
+    assert_eq!(
+        parameter(language, "ValueData").as_deref(),
+        Some("{language}"),
+        "the Inno name of the picked language"
+    );
+    assert_eq!(
+        parameter(language, "Check").as_deref(),
+        Some("not WizardSilent"),
+        "a silent update keeps the Language choice"
+    );
+    assert_eq!(
+        parameter(language, "Flags").as_deref(),
+        Some("uninsdeletevalue uninsdeletekeyifempty")
+    );
+    assert!(!language.contains("Tasks:"), "{language}");
+}
+
+#[test]
+fn the_privacy_policy_names_the_language_choice_and_its_removal() {
+    let policy = collapse_whitespace(&read("PRIVACY_POLICY.md"));
+    assert!(
+        policy.contains("HKEY_CURRENT_USER\\Software\\Dongleless"),
+        "{policy}"
+    );
+    assert!(policy.contains("`Language`"), "{policy}");
+    assert!(
+        policy.contains(
+            "Uninstalling removes the program, the sign-in entry and the language choice."
+        ),
+        "{policy}"
+    );
 }
 
 #[test]

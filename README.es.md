@@ -42,7 +42,7 @@ Lovense Connect para Windows ya puede llegar a los juguetes por el Bluetooth de 
 3. Si Windows muestra una ventana azul **Windows protegió tu PC** (SmartScreen), elige **Más información** y luego **Ejecutar de todas formas**. El instalador no tiene firma de código, así que Windows todavía no conoce a su editor. Hazlo solo con un archivo que descargaste de la página de Releases de este repositorio. Si quieres estar más seguro, puedes [comprobar la descarga](docs/user-guide.es.md#comprobar-la-descarga).
 4. En la última página, deja marcada la opción de abrir Dongleless.
 
-Estas instrucciones describen la versión 0.6.0. La [guía del usuario](docs/user-guide.es.md#instalación) tiene todos los detalles, incluido cómo actualizar desde una versión anterior.
+Estas instrucciones describen la versión 0.7.0. La [guía del usuario](docs/user-guide.es.md#instalación) tiene todos los detalles, incluido cómo actualizar desde una versión anterior.
 
 ## Uso
 

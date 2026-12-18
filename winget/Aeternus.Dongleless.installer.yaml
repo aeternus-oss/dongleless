@@ -2,7 +2,7 @@
 # Template of the first winget-pkgs submission; docs/winget.md describes it.
 # InstallerSha256 is the line for Dongleless-Setup-<version>.exe in the release's SHA256SUMS.
 PackageIdentifier: Aeternus.Dongleless
-PackageVersion: 0.6.0
+PackageVersion: 0.7.0
 InstallerType: inno
 Scope: user
 InstallModes:
@@ -13,7 +13,7 @@ UpgradeBehavior: install
 ProductCode: "{B2B4DAF4-3BEC-4CA7-A395-1020C2DABBB2}_is1"
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/aeternus-oss/dongleless/releases/download/v0.6.0/Dongleless-Setup-0.6.0.exe
-    InstallerSha256: <SHA-256 of Dongleless-Setup-0.6.0.exe from SHA256SUMS>
+    InstallerUrl: https://github.com/aeternus-oss/dongleless/releases/download/v0.7.0/Dongleless-Setup-0.7.0.exe
+    InstallerSha256: <SHA-256 of Dongleless-Setup-0.7.0.exe from SHA256SUMS>
 ManifestType: installer
 ManifestVersion: 1.28.0

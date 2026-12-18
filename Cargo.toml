@@ -14,7 +14,7 @@ undocumented_unsafe_blocks = "deny"
 
 [package]
 name = "Dongleless"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"

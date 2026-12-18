@@ -6,11 +6,15 @@ use std::time::Duration;
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
-    GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    WPARAM,
 };
 use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -47,6 +51,11 @@ const RETRY_TIMER: usize = 1;
 const QUIT_ITEM: usize = 1;
 const UPDATE_ITEM: usize = 2;
 const ICON_RESOURCE_VERSION: u32 = 0x0003_0000;
+/// Where the Language choice is saved under HKEY_CURRENT_USER; Setup writes it too.
+const SETTINGS_KEY: &str = r"Software\Dongleless";
+const LANGUAGE_VALUE: &str = "Language";
+/// Far longer than any Locale tag.
+const LANGUAGE_CAPACITY: usize = 64;
 
 pub type Handler<'a> = dyn Fn(Event, &mut dyn Shell) + 'a;
 
@@ -91,6 +100,68 @@ pub fn preferred_ui_languages() -> Vec<String> {
         .filter(|name| !name.is_empty())
         .map(String::from_utf16_lossy)
         .collect()
+}
+
+/// The saved Language choice, or `None` when there is none or it cannot be read.
+pub fn saved_language() -> Option<String> {
+    let (key, value) = (wide(SETTINGS_KEY), wide(LANGUAGE_VALUE));
+    let mut data = [0u16; LANGUAGE_CAPACITY];
+    let mut size = std::mem::size_of_val(&data) as u32;
+    // SAFETY: the names are NUL-terminated, a null type pointer is allowed, and `data` holds
+    // the `size` writable bytes that the call is told about.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            data.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    match status {
+        ERROR_SUCCESS => {
+            let text = data.split(|&unit| unit == 0).next().unwrap_or_default();
+            Some(String::from_utf16_lossy(text))
+        }
+        ERROR_FILE_NOT_FOUND => None,
+        error => {
+            let error = io::Error::from_raw_os_error(error as i32);
+            log::warn!("Cannot read the Language choice: {error}");
+            None
+        }
+    }
+}
+
+/// Saves the Language choice, or deletes it with `None` so that Windows is followed.
+pub fn save_language(tag: Option<&str>) -> io::Result<()> {
+    let (key, value) = (wide(SETTINGS_KEY), wide(LANGUAGE_VALUE));
+    let status = match tag {
+        Some(tag) => {
+            let data = wide(tag);
+            let size = std::mem::size_of_val(data.as_slice()) as u32;
+            // SAFETY: the names are NUL-terminated and `data` holds the `size` readable bytes,
+            // its NUL included.
+            unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    size,
+                )
+            }
+        }
+        // SAFETY: the names are NUL-terminated and outlive the call.
+        None => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) },
+    };
+    match status {
+        ERROR_SUCCESS => Ok(()),
+        ERROR_FILE_NOT_FOUND if tag.is_none() => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
 }
 
 /// Creates the named mutex, which Windows releases when this process ends. Returns whether

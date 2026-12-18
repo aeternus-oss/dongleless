@@ -18,6 +18,8 @@
 
 **Locale**: one language of Dongleless's texts.
 
+**Language choice**: the Locale the user picked in Setup or the tray menu; without one, Dongleless follows the Windows display language. _Avoid_: language setting, preference.
+
 **Overflow area**: the Windows 11 hidden-icons menu behind the ^ button next to the clock, where new notification area icons start.
 
 **Setup**: the installer a user downloads and runs, `Dongleless-Setup.exe`.

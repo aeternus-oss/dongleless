@@ -33,12 +33,16 @@ Every `.ftl` SHALL parse, share the keys and placeables of en, and keep tray str
 - THEN `cargo test` fails naming the file and key
 
 ### Requirement: Documentation is bilingual
-Source: #19 S12
-`README.es.md` SHALL translate `README.md`, both opening with a language switcher.
+Source: #19 S12, #105 S6 S7
+`README.es.md` SHALL translate `README.md` and `docs/user-guide.es.md` SHALL translate `docs/user-guide.md`, with matching heading levels and each page opening with a language switcher.
 
 #### Scenario: Switcher
 - WHEN someone opens README.md
 - THEN its first line links README.es.md
+
+#### Scenario: Guide switcher
+- WHEN someone opens docs/user-guide.md
+- THEN its first line links user-guide.es.md
 
 ### Requirement: Compiled translations
 Source: #84 S3
@@ -50,10 +54,10 @@ Translations SHALL be compiled into the program at build time with no Fluent run
 
 ### Requirement: Plain-language documentation
 Source: #84 S22
-Both READMEs SHALL start with download and run, keep hash checks optional, link the privacy policy and be fully translated.
+Both READMEs SHALL start with download and run and link the privacy policy; the READMEs and the user guides SHALL keep hash checks optional and be fully translated.
 
 #### Scenario: Spanish reader
-- WHEN a reader follows README.es.md
+- WHEN a reader follows README.es.md and docs/user-guide.es.md
 - THEN every step is in Spanish
 
 ### Requirement: Language submenu in the tray

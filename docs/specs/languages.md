@@ -6,13 +6,23 @@ Tray strings SHALL live in `locales/<tag>/tray.ftl` for en, es, pt-BR, ru, fr, d
 - WHEN a test lists `locales/`
 - THEN it finds the 12 tags with their file and the keys of en
 
-### Requirement: Tray follows the Windows UI language
-Source: #19 S2
-The tray SHALL pick the exact tag, then the base language, then a locale with the same base (Chinese only as zh-Hans for simplified), else en; missing keys fall back to en.
+### Requirement: Language choice, else Windows
+Source: #19 S2, #101 S4 S7
+The tray SHALL use the Language choice (`HKCU\Software\Dongleless`, REG_SZ `Language`), reading `_` and `-` alike and ignoring case. An unknown, empty or unreadable value SHALL be ignored with a log warning. Without a usable choice, the tray SHALL follow the Windows display language. The startup log line SHALL say which of the two gave the language.
+
+For the Windows display language, the tray SHALL pick the exact tag, then the base language, then a locale with the same base (Chinese only as zh-Hans for simplified), else en; missing keys fall back to en.
 
 #### Scenario: Regional Portuguese
-- WHEN the preferred list is pt-PT, en-US
+- WHEN there is no Language choice and the preferred list is pt-PT, en-US
 - THEN the tray uses pt-BR
+
+#### Scenario: Chosen language
+- WHEN `Language` is `es` on English Windows
+- THEN the tray is in Spanish and the log reads `language es (chosen)`
+
+#### Scenario: Unknown choice
+- WHEN `Language` is `xx`
+- THEN the tray follows Windows and logs a warning
 
 ### Requirement: Translation files are validated
 Source: #35 S7

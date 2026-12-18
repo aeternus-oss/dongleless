@@ -12,7 +12,7 @@ use dongleless::app::{
 };
 use dongleless::cdp::{CdpDebugger, Debugger, DebuggerError};
 use dongleless::connect::{ConnectController, ConnectProcess, ConnectProcesses, State};
-use dongleless::texts::Texts;
+use dongleless::texts::{LanguageSource, Texts};
 use dongleless::tray::{Action, Choice, Menu, Shell};
 
 struct FakeConnect<'a> {
@@ -272,8 +272,12 @@ fn quitting_interrupts_a_long_wait() {
 #[test]
 fn the_start_is_recorded_with_version_language_and_windows_build() {
     assert_eq!(
-        startup_line("0.6.0", "pt-BR", 22631),
-        "Dongleless 0.6.0 started, language pt-BR, Windows build 22631"
+        startup_line("0.6.0", "es", LanguageSource::Chosen, 22631),
+        "Dongleless 0.6.0 started, language es (chosen), Windows build 22631"
+    );
+    assert_eq!(
+        startup_line("0.6.0", "en", LanguageSource::Windows, 22631),
+        "Dongleless 0.6.0 started, language en (Windows), Windows build 22631"
     );
 }
 

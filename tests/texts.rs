@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use dongleless::connect::State;
-use dongleless::texts::{Texts, choose};
+use dongleless::texts::{LanguageSource, Texts, choose, locale_tags, resolve};
 
 /// The build script, compiled here without its `main` to reach the .ftl compiler.
 #[path = "../build.rs"]
@@ -229,6 +230,74 @@ fn a_language_gets_its_texts_and_an_unsupported_one_gets_english() {
     ] {
         assert_eq!(Texts::load(language).quit(), quit, "{language}");
     }
+}
+
+#[test]
+fn the_language_choice_comes_before_the_windows_languages() {
+    use LanguageSource::{Chosen, Windows};
+    let cases = [
+        (Some("es"), "es", Chosen),
+        (Some("pt_BR"), "pt-BR", Chosen),
+        (Some("pt-BR"), "pt-BR", Chosen),
+        (Some("zh_Hans"), "zh-Hans", Chosen),
+        (Some("zh-Hans"), "zh-Hans", Chosen),
+        (Some("ES"), "es", Chosen),
+        (Some("en"), "en", Chosen),
+        (None, "de", Windows),
+        (Some(""), "de", Windows),
+        (Some("xx"), "de", Windows),
+        (Some("es-MX"), "de", Windows),
+    ];
+    for (saved, tag, source) in cases {
+        assert_eq!(resolve(saved, &["de-DE"]), (tag, source), "{saved:?}");
+    }
+}
+
+/// Keeps the warnings of this test binary.
+struct Warnings(Mutex<Vec<String>>);
+
+impl log::Log for Warnings {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[test]
+fn an_unknown_or_empty_language_choice_is_warned_about() {
+    static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
+    log::set_logger(&WARNINGS).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+
+    resolve(Some("qq"), &[]);
+    resolve(Some(""), &[]);
+    resolve(None, &[]);
+
+    let warnings = WARNINGS.0.lock().unwrap();
+    for wanted in ["\"qq\"", "\"\""] {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(wanted)),
+            "{wanted}: {warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn every_shipped_locale_can_be_chosen_by_its_tag() {
+    let mut tags: Vec<&str> = locale_tags().collect();
+    tags.sort_unstable();
+    assert_eq!(tags, TAGS);
+    for (tag, quit) in [("es", "Salir"), ("en", "Quit"), ("es-MX", "Quit")] {
+        assert_eq!(Texts::for_tag(tag).quit(), quit, "{tag}");
+    }
+    assert_ne!(Texts::for_tag("pt-BR"), Texts::for_tag("en"));
 }
 
 /// The .ftl compiler's view of a `locales/` folder holding these `tray.ftl` files.

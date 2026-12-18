@@ -33,12 +33,16 @@ Every `.ftl` SHALL parse, share the keys and placeables of en, and keep tray str
 - THEN `cargo test` fails naming the file and key
 
 ### Requirement: Documentation is bilingual
-Source: #19 S12
-`README.es.md` SHALL translate `README.md`, both opening with a language switcher.
+Source: #19 S12, #105 S6 S7
+`README.es.md` SHALL translate `README.md` and `docs/user-guide.es.md` SHALL translate `docs/user-guide.md`, with matching heading levels and each page opening with a language switcher.
 
 #### Scenario: Switcher
 - WHEN someone opens README.md
 - THEN its first line links README.es.md
+
+#### Scenario: Guide switcher
+- WHEN someone opens docs/user-guide.md
+- THEN its first line links user-guide.es.md
 
 ### Requirement: Compiled translations
 Source: #84 S3
@@ -49,11 +53,11 @@ Translations SHALL be compiled into the program at build time with no Fluent run
 - THEN the build fails naming the file
 
 ### Requirement: Plain-language documentation
-Source: #84 S22
-Both READMEs SHALL start with download and run, keep hash checks optional, link the privacy policy and be fully translated.
+Source: #84 S22, #105 S2 S5
+Both READMEs SHALL offer the download and the install steps and link the privacy policy; the READMEs and the user guides SHALL keep hash checks optional and be fully translated.
 
 #### Scenario: Spanish reader
-- WHEN a reader follows README.es.md
+- WHEN a reader follows README.es.md and docs/user-guide.es.md
 - THEN every step is in Spanish
 
 ### Requirement: Language submenu in the tray
@@ -71,3 +75,11 @@ Picking a submenu entry SHALL save it as the Language choice ("Same as Windows" 
 #### Scenario: Picking German
 - WHEN the user picks Deutsch
 - THEN the tooltip turns German without a restart
+
+### Requirement: The README is a short landing page
+Source: #105 S1 S2 S3
+Each README SHALL open with the language switcher and a centered logo, tagline, badges and quick links, hold the sections What it does, Requirements, Install, Use, Risks, Documentation, Code signing policy, Contributing and License in that order, stay under 120 lines and leave the manual to the user guide.
+
+#### Scenario: Section layout
+- WHEN a test lists the `##` headings of README.md
+- THEN they are exactly those sections in that order

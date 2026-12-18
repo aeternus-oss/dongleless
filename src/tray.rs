@@ -5,6 +5,7 @@
 //! with a fake. The real shell and its window live in `win32::shell`.
 
 use std::cell::Cell;
+use std::io;
 use std::time::Duration;
 
 use crate::connect::State;
@@ -169,6 +170,21 @@ impl Tray {
     pub fn use_texts(&self, texts: Texts, chosen: Option<&'static str>) {
         self.texts.set(texts);
         self.chosen.set(chosen);
+    }
+
+    /// Applies a Language submenu pick: saves `choice`, switches to `texts` and refreshes
+    /// the tooltip. The pick applies to this run even when `save` fails.
+    pub fn apply_language(
+        &self,
+        choice: Option<&'static str>,
+        texts: Texts,
+        save: impl FnOnce(Option<&str>) -> io::Result<()>,
+        shell: &mut dyn Shell,
+    ) -> io::Result<()> {
+        let saved = save(choice);
+        self.use_texts(texts, choice);
+        self.refresh(shell);
+        saved
     }
 
     /// The texts in use now.

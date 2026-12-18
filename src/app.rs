@@ -628,11 +628,11 @@ fn run_tray(texts: &Texts, welcome: bool) -> io::Result<()> {
             }
             Some(Request::Language(choice)) => {
                 // The pick still applies to this run when it cannot be saved.
-                if let Err(error) = crate::win32::shell::save_language(choice) {
+                let texts = Texts::for_choice(choice);
+                let save = crate::win32::shell::save_language;
+                if let Err(error) = tray.apply_language(choice, texts, save, shell) {
                     log::error!("Cannot save the Language choice: {error}");
                 }
-                tray.use_texts(Texts::for_choice(choice), choice);
-                tray.handle(Event::Refresh, shell);
             }
             None => {}
         }

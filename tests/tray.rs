@@ -297,6 +297,51 @@ fn new_texts_switch_the_tooltip_the_menu_and_the_check_mark() {
 }
 
 #[test]
+fn a_language_pick_is_saved_and_switches_the_tooltip() {
+    for (choice, language) in [(Some("de"), "de"), (None, "en")] {
+        let tray = Tray::new(Texts::load("es"));
+        let mut shell = FakeShell::default();
+        tray.handle(Event::IconMissing, &mut shell);
+        shell.calls.clear();
+        let mut saved = Vec::new();
+
+        let applied = tray.apply_language(
+            choice,
+            Texts::load(language),
+            |tag| {
+                saved.push(tag.map(str::to_owned));
+                Ok(())
+            },
+            &mut shell,
+        );
+
+        assert!(applied.is_ok());
+        assert_eq!(saved, [choice.map(str::to_owned)]);
+        assert_eq!(
+            shell.calls,
+            [notified(Action::Modify, language, State::Waiting)]
+        );
+    }
+}
+
+#[test]
+fn a_language_pick_that_cannot_be_saved_still_applies() {
+    let tray = Tray::new(Texts::load("en"));
+    let mut shell = FakeShell::default();
+    tray.handle(Event::IconMissing, &mut shell);
+
+    let applied = tray.apply_language(
+        Some("de"),
+        Texts::load("de"),
+        |_| Err(std::io::Error::other("denied")),
+        &mut shell,
+    );
+
+    assert!(applied.is_err());
+    assert_eq!(tray.texts(), Texts::load("de"));
+}
+
+#[test]
 fn every_shipped_locale_is_in_the_language_submenu() {
     let tray = Tray::new(Texts::load("en"));
     let mut shell = FakeShell::default();

@@ -18,6 +18,7 @@ pub const SYNCHRONIZE: u32 = 0x0010_0000;
 pub const COMMAND_LINE_START_BYTES: usize = 1024;
 pub const COMMAND_LINE_LIMIT_BYTES: usize = 1 << 20;
 
+pub mod http;
 #[cfg(windows)]
 pub mod shell;
 

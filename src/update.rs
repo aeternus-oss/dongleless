@@ -1,25 +1,38 @@
 //! Updates from this repository's GitHub Releases.
 //!
-//! The tray asks a [`Checker`] for a newer release at startup and every [`CHECK_INTERVAL`].
-//! Nothing is downloaded until the user picks the update in the menu, which calls
-//! [`Checker::apply`]: it downloads the setup into the data folder, checks its minisign
-//! signature against [`PUBLIC_KEY`] and the release version, and only then runs it with
-//! [`SETUP_ARGUMENTS`]. The setup closes and restarts Dongleless.
+//! The tray asks a [`Checker`] for a newer release on the [`Schedule`]: [`FIRST_CHECK_DELAY`]
+//! after it starts, then every [`CHECK_INTERVAL`], sooner after a failure. Nothing is
+//! downloaded until the user picks the update in the menu, which calls [`Checker::apply`]: it
+//! downloads the setup into the data folder, checks its minisign signature against
+//! [`PUBLIC_KEY`] and the release version, and only then runs it with [`SETUP_ARGUMENTS`].
+//! The setup closes and restarts Dongleless.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 pub use minisign_verify::PublicKey;
-pub use semver::Version;
 use serde_json::Value;
+
+use crate::win32::http::Response;
 
 /// Where the tray learns about the newest release.
 pub const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/aeternus-oss/dongleless/releases/latest";
+/// How often the tray checks while nothing fails.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// The first check waits until sign-in has settled.
+pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(90);
+/// The waits after one, two, three and four failed checks in a row; after more, the tray
+/// waits [`CHECK_INTERVAL`] again.
+pub const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(60 * 60),
+];
 /// The minisign key that signs every release setup.
 pub const PUBLIC_KEY: &str = "untrusted comment: minisign2 public key F0BFE36B8233C5B4
 U0y0xTOCa+O/8DU+sr4RJsteUe6O2BymzSygsJkGm+6Ajeh7omIOujWQ";
@@ -32,6 +45,43 @@ pub const SIGNATURE_LIMIT_BYTES: u64 = 64 * 1024;
 const SETUP_PREFIX: &str = "Dongleless-Setup-";
 const ALLOWED_HOSTS: [&str; 2] = ["api.github.com", "github.com"];
 const ALLOWED_HOST_SUFFIX: &str = ".githubusercontent.com";
+
+/// A release version: three plain numbers, compared in order.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl Version {
+    /// Reads `MAJOR.MINOR.PATCH`; anything else, such as a prerelease suffix, is refused.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let refused = || format!("{text:?} is not a version such as 1.2.3");
+        let mut numbers = text.split('.').map(|part| {
+            let plain = !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part == "0" || !part.starts_with('0'));
+            plain.then(|| part.parse::<u64>().ok()).flatten()
+        });
+        let mut next = || numbers.next().flatten().ok_or_else(refused);
+        let version = Self {
+            major: next()?,
+            minor: next()?,
+            patch: next()?,
+        };
+        if numbers.next().is_some() {
+            return Err(refused());
+        }
+        Ok(version)
+    }
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
 
 /// The setup file of a release.
 pub fn setup_name(version: &Version) -> String {
@@ -149,6 +199,35 @@ pub fn next_hop(
     }
 }
 
+/// Gets `url` through `request`, which makes one request and writes only a success's body,
+/// and follows its redirects as [`next_hop`] allows. Nothing outside [`is_allowed_url`] is
+/// ever requested.
+pub fn fetch(
+    url: &str,
+    mut request: impl FnMut(&str) -> Result<Response, String>,
+) -> Result<(), String> {
+    if !is_allowed_url(url) {
+        return Err(format!("Refusing to connect to {url}"));
+    }
+    let mut url = url.to_owned();
+    let mut redirects_followed = 0;
+    loop {
+        let response = request(&url)?;
+        match next_hop(
+            &url,
+            response.status,
+            response.location.as_deref(),
+            redirects_followed,
+        )? {
+            Hop::Arrived => return Ok(()),
+            Hop::Redirect(next) => {
+                url = next;
+                redirects_followed += 1;
+            }
+        }
+    }
+}
+
 /// Checks that `signature` is a minisign signature of `setup` by `public_key` whose trusted
 /// comment is exactly `version:<version>`, so an older setup cannot pass for a newer one.
 pub fn verify_setup(
@@ -209,28 +288,33 @@ impl<S: ReleaseSource> Checker<S> {
 
     /// The newer release, or `None`; a failing source is logged and counts as none.
     pub fn check(&self) -> Option<Version> {
-        self.newer().map(|release| release.version)
+        self.poll().ok().flatten()
     }
 
-    fn newer(&self) -> Option<Release> {
-        match self.source.latest() {
-            Ok(latest) => latest.filter(|release| release.version > self.current),
-            Err(error) => {
-                log::warn!("Cannot check for updates: {error}");
-                None
-            }
-        }
+    /// The newer release, or `None`; a failing source is logged and returned.
+    pub fn poll(&self) -> Result<Option<Version>, String> {
+        self.newer()
+            .map(|newer| newer.map(|release| release.version))
+            .inspect_err(|error| log::warn!("Cannot check for updates: {error}"))
     }
 
-    /// Downloads the newer release's setup, verifies it and hands it to `launch`, and returns
-    /// its version. A setup that fails any step is deleted and never launched. The setup
-    /// cannot be changed between its verification and `launch`.
+    fn newer(&self) -> Result<Option<Release>, String> {
+        let latest = self.source.latest()?;
+        Ok(latest.filter(|release| release.version > self.current))
+    }
+
+    /// Downloads the newer release's setup, verifies it and hands it to `launch`. A setup
+    /// that fails any step is deleted and never launched. The setup cannot be changed from
+    /// its verification until the returned [`Installed`] is dropped.
     pub fn apply(
         &self,
         launch: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<Version, String> {
+    ) -> Result<Installed, String> {
         let release = self
             .newer()
+            .inspect_err(|error| log::warn!("Cannot check for updates: {error}"))
+            .ok()
+            .flatten()
             .ok_or_else(|| "There is no newer release to install".to_owned())?;
         fs::create_dir_all(&self.folder)
             .map_err(|error| format!("Cannot create {}: {error}", self.folder.display()))?;
@@ -240,7 +324,10 @@ impl<S: ReleaseSource> Checker<S> {
         if outcome.is_err() {
             remove_downloads(&self.folder);
         }
-        outcome.map(|()| release.version)
+        outcome.map(|lock| Installed {
+            version: release.version,
+            lock,
+        })
     }
 
     fn fetch_verify_and_launch(
@@ -248,7 +335,7 @@ impl<S: ReleaseSource> Checker<S> {
         release: &Release,
         setup: &Path,
         launch: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<File, String> {
         let mut signature = Vec::new();
         self.source
             .download(
@@ -268,12 +355,33 @@ impl<S: ReleaseSource> Checker<S> {
         drop(file);
         fs::rename(&partial, setup).map_err(|error| format!("Cannot save the setup: {error}"))?;
 
-        // The handle denies writes, renames and deletion until the setup has started, so the
-        // bytes verified are the bytes run.
-        let (_lock, bytes) = open_locked(setup)
+        // The handle denies writes, renames and deletion while it lives, so the bytes
+        // verified are the bytes run.
+        let (lock, bytes) = open_locked(setup)
             .map_err(|error| format!("Cannot read {}: {error}", setup.display()))?;
         verify_setup(&bytes, &signature, &self.public_key, &release.version)?;
-        launch(setup)
+        launch(setup)?;
+        Ok(lock)
+    }
+}
+
+/// A verified setup that was started, locked against writes, renames and deletion while this
+/// lives.
+#[derive(Debug)]
+pub struct Installed {
+    version: Version,
+    lock: File,
+}
+
+impl Installed {
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// Keeps the setup locked until this process exits, and returns its version.
+    pub fn keep_until_exit(self) -> Version {
+        std::mem::forget(self.lock);
+        self.version
     }
 }
 
@@ -316,25 +424,57 @@ pub fn remove_downloads(folder: &Path) {
     }
 }
 
-/// Checks at once and then every `interval` until `stop` is heard or dropped, publishing
-/// each newer release once. It never downloads anything.
+/// When the checks run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Schedule {
+    pub first_check: Duration,
+    pub retries: [Duration; 4],
+    pub interval: Duration,
+}
+
+impl Schedule {
+    /// [`FIRST_CHECK_DELAY`], [`RETRY_DELAYS`] and [`CHECK_INTERVAL`].
+    pub const STANDARD: Self = Self {
+        first_check: FIRST_CHECK_DELAY,
+        retries: RETRY_DELAYS,
+        interval: CHECK_INTERVAL,
+    };
+
+    /// The wait before the next check after `failures` failed checks in a row.
+    pub fn delay_after(&self, failures: u32) -> Duration {
+        let retry = usize::try_from(failures)
+            .ok()
+            .and_then(|failures| failures.checked_sub(1))
+            .and_then(|index| self.retries.get(index));
+        retry.copied().unwrap_or(self.interval)
+    }
+}
+
+/// Checks on `schedule`, publishing each newer release once, until `wait`, which waits the
+/// given time, returns `false`. It never downloads anything.
 pub fn watch<S: ReleaseSource>(
     checker: &Checker<S>,
-    stop: &Receiver<()>,
-    interval: Duration,
+    schedule: &Schedule,
+    mut wait: impl FnMut(Duration) -> bool,
     mut publish: impl FnMut(Version),
 ) {
     let mut published: Option<Version> = None;
-    loop {
-        if let Some(newest) = checker.check()
-            && published.as_ref() != Some(&newest)
-        {
-            published = Some(newest.clone());
-            publish(newest);
+    let mut failures: u32 = 0;
+    let mut delay = schedule.first_check;
+    while wait(delay) {
+        match checker.poll() {
+            Ok(newest) => {
+                failures = 0;
+                if let Some(newest) = newest
+                    && published.as_ref() != Some(&newest)
+                {
+                    published = Some(newest.clone());
+                    publish(newest);
+                }
+            }
+            Err(_) => failures = failures.saturating_add(1),
         }
-        if stop.recv_timeout(interval) != Err(RecvTimeoutError::Timeout) {
-            return;
-        }
+        delay = schedule.delay_after(failures);
     }
 }
 
@@ -352,92 +492,54 @@ mod github {
     use std::path::Path;
     use std::time::Duration;
 
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    use crate::win32::http::{self, Limits};
 
     use super::{
-        Checker, Hop, LATEST_RELEASE_URL, Release, ReleaseSource, SETUP_ARGUMENTS, current_version,
-        is_allowed_url, next_hop, parse_latest_release,
+        Checker, Installed, LATEST_RELEASE_URL, Release, ReleaseSource, SETUP_ARGUMENTS,
+        current_version, fetch, parse_latest_release,
     };
 
     const RELEASE_LIMIT_BYTES: u64 = 1024 * 1024;
-    const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+    const RELEASE_TIME: Duration = Duration::from_secs(60);
+    const DOWNLOAD_TIME: Duration = Duration::from_secs(15 * 60);
 
-    /// The releases of this repository, over HTTPS with Windows' own TLS and certificates.
-    pub struct GithubReleases {
-        agent: ureq::Agent,
-    }
-
-    impl Default for GithubReleases {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
+    /// The releases of this repository, over HTTPS through WinHTTP, so Windows' proxy, TLS
+    /// and certificates apply.
+    #[derive(Debug, Default)]
+    pub struct GithubReleases;
 
     impl GithubReleases {
         pub fn new() -> Self {
-            let tls = TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(RootCerts::PlatformVerifier)
-                .build();
-            let config = ureq::Agent::config_builder()
-                .tls_config(tls)
-                .https_only(true)
-                // Redirects are followed by hand, so every host is checked.
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .timeout_global(Some(TIMEOUT))
-                .user_agent(concat!("Dongleless/", env!("CARGO_PKG_VERSION")))
-                .build();
-            Self {
-                agent: ureq::Agent::new_with_config(config),
-            }
+            Self
         }
 
-        fn get(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-            if !is_allowed_url(url) {
-                return Err(format!("Refusing to connect to {url}"));
-            }
-            let mut url = url.to_owned();
-            let mut redirects_followed = 0;
-            loop {
-                let response = self
-                    .agent
-                    .get(&url)
-                    .header(
-                        "Accept",
-                        "application/vnd.github+json, application/octet-stream",
-                    )
-                    .call()
-                    .map_err(|error| format!("Cannot reach {url}: {error}"))?;
-                let location = response
-                    .headers()
-                    .get("location")
-                    .and_then(|location| location.to_str().ok());
-                match next_hop(
-                    &url,
-                    response.status().as_u16(),
-                    location,
-                    redirects_followed,
-                )? {
-                    Hop::Arrived => return Ok(response),
-                    Hop::Redirect(next) => {
-                        url = next;
-                        redirects_followed += 1;
-                    }
-                }
-            }
+        fn get(
+            &self,
+            url: &str,
+            sink: &mut dyn Write,
+            max_bytes: u64,
+            total: Duration,
+        ) -> Result<(), String> {
+            let limits = Limits {
+                max_bytes,
+                total,
+                ..Limits::default()
+            };
+            fetch(url, |hop| {
+                http::get(hop, sink, &limits).map_err(|error| format!("Cannot get {hop}: {error}"))
+            })
         }
     }
 
     impl ReleaseSource for GithubReleases {
         fn latest(&self) -> Result<Option<Release>, String> {
-            let body = self
-                .get(LATEST_RELEASE_URL)?
-                .into_body()
-                .into_with_config()
-                .limit(RELEASE_LIMIT_BYTES)
-                .read_to_vec()
-                .map_err(|error| format!("Cannot read the latest release: {error}"))?;
+            let mut body = Vec::new();
+            self.get(
+                LATEST_RELEASE_URL,
+                &mut body,
+                RELEASE_LIMIT_BYTES,
+                RELEASE_TIME,
+            )?;
             parse_latest_release(&body)
         }
 
@@ -447,21 +549,13 @@ mod github {
             destination: &mut dyn Write,
             limit: u64,
         ) -> Result<(), String> {
-            let mut body = self
-                .get(url)?
-                .into_body()
-                .into_with_config()
-                .limit(limit)
-                .reader();
-            std::io::copy(&mut body, destination)
-                .map(drop)
-                .map_err(|error| format!("Cannot download {url}: {error}"))
+            self.get(url, destination, limit, DOWNLOAD_TIME)
         }
     }
 
     /// Downloads, verifies and starts the newer release's setup from `folder`. The caller
     /// must then quit, so the setup can replace the program.
-    pub fn install_update(folder: &Path) -> Result<super::Version, String> {
+    pub fn install_update(folder: &Path) -> Result<Installed, String> {
         let checker = Checker::new(GithubReleases::new(), current_version(), folder.to_owned());
         checker.apply(|setup| {
             let arguments: Vec<String> = SETUP_ARGUMENTS.map(str::to_owned).to_vec();

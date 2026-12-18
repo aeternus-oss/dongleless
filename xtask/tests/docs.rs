@@ -284,3 +284,10 @@ fn the_accessibility_page_keeps_its_sections() {
         );
     }
 }
+
+#[test]
+fn guides_do_not_use_the_readme_relative_release_links() {
+    for path in ["docs/user-guide.md", "docs/user-guide.es.md"] {
+        assert!(!read(path).contains("](../../releases"), "{path}");
+    }
+}

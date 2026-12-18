@@ -93,7 +93,10 @@ fn every_adr_has_a_status_and_a_date() {
                 .is_some_and(|status| !status.trim().is_empty())),
             "{file} needs a \"- Status: ...\" line"
         );
-        assert!(has_date(&text), "{file} needs a \"- Date: yyyy-mm-dd\" line");
+        assert!(
+            has_date(&text),
+            "{file} needs a \"- Date: yyyy-mm-dd\" line"
+        );
     }
 }
 

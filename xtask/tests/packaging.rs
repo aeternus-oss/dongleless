@@ -107,7 +107,9 @@ fn the_build_never_packs_with_upx() {
     );
 }
 
-fn readme_outside_upgrade_note(text: &str, heading: &str) -> String {
+const GUIDES: [&str; 2] = ["docs/user-guide.md", "docs/user-guide.es.md"];
+
+fn text_outside_upgrade_note(text: &str, heading: &str) -> String {
     let marker = format!("### {heading}");
     let (before, rest) = text.split_once(&marker).unwrap_or((text, ""));
     let after = rest.split_once("\n## ").map_or("", |(_, after)| after);
@@ -115,15 +117,15 @@ fn readme_outside_upgrade_note(text: &str, heading: &str) -> String {
 }
 
 #[test]
-fn readmes_mention_com0com_only_in_the_upgrade_note_and_name_inspect_connect() {
+fn guides_mention_com0com_only_in_the_upgrade_note_and_name_inspect_connect() {
     for (name, heading) in [
-        ("README.md", "Upgrading from 0.2"),
-        ("README.es.md", "Actualizar desde 0.2"),
+        (GUIDES[0], "Upgrading from 0.2"),
+        (GUIDES[1], "Actualizar desde 0.2"),
     ] {
         let text = read(name);
         assert!(text.contains(&format!("### {heading}")), "{name}");
         assert!(
-            !readme_outside_upgrade_note(&text, heading)
+            !text_outside_upgrade_note(&text, heading)
                 .to_lowercase()
                 .contains("com0com"),
             "{name}"
@@ -133,15 +135,15 @@ fn readmes_mention_com0com_only_in_the_upgrade_note_and_name_inspect_connect() {
 }
 
 #[test]
-fn readmes_say_the_setup_removes_0_4_or_earlier_first() {
+fn guides_say_the_setup_removes_0_4_or_earlier_first() {
     for (name, heading, uninstall) in [
         (
-            "README.md",
+            GUIDES[0],
             "Upgrading from 0.4 or earlier",
             "it runs its uninstaller first",
         ),
         (
-            "README.es.md",
+            GUIDES[1],
             "Actualizar desde 0.4 o anterior",
             "ejecuta primero su desinstalador",
         ),
@@ -157,8 +159,8 @@ fn readmes_say_the_setup_removes_0_4_or_earlier_first() {
 }
 
 #[test]
-fn readmes_describe_the_inno_setup_wizard_updates_and_smartscreen_without_velopack() {
-    for name in ["README.md", "README.es.md"] {
+fn guides_describe_the_inno_setup_wizard_updates_and_smartscreen_without_velopack() {
+    for name in GUIDES {
         let text = read(name);
         for wanted in [
             "Dongleless-Setup-<",
@@ -290,6 +292,7 @@ fn readmes_state_their_version_link_the_privacy_policy_and_need_no_hash_check_to
         let text = read(name);
         assert!(text.contains(version), "{name}: {version}");
         assert!(text.contains("](PRIVACY_POLICY.md)"), "{name}");
+        assert!(text.contains("SmartScreen"), "{name}");
         let (_, steps) = text
             .split_once(install)
             .unwrap_or_else(|| panic!("{name} has no install section"));

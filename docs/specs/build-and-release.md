@@ -91,11 +91,11 @@ Uninstalling SHALL remove the program, shortcuts, sign-in entry and the `Languag
 - THEN the setup never leaves two copies
 
 ### Requirement: Installation is documented
-Source: #62 S7
-Both READMEs SHALL describe the wizard, updates, uninstall and the SmartScreen warning.
+Source: #62 S7, #105 S7
+Both user guides SHALL describe the wizard, updates and uninstall, and both the READMEs and the user guides SHALL describe the SmartScreen warning.
 
-#### Scenario: README check
-- WHEN a test reads both READMEs
+#### Scenario: Guide check
+- WHEN a test reads both user guides
 - THEN neither mentions Velopack and both name the new setup
 
 ### Requirement: Winget submission of tagged releases
